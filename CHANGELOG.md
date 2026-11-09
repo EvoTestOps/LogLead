@@ -30,6 +30,12 @@ bump means something that worked before needs changing.
   range by default: how far apart the baseline folders score from each other, with the target
   placed against it. Pass `threshold=False` for the old result.
 
+### Fixed
+
+- `anomaly_line_content` no longer uses memory that grows with the square of the number of target
+  folders scored in one call. 32 target folders of 2,500 lines each now peak at about 400 MB
+  instead of about 960 MB.
+
 ## 2.1.0 - 2026-09-22
 
 The headline addition is order-aware anomaly detection: two detectors that score a sequence by the
