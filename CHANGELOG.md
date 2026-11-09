@@ -29,6 +29,10 @@ bump means something that worked before needs changing.
 - The distance tools and every anomaly tool now return a clean
   range by default: how far apart the baseline folders score from each other, with the target
   placed against it. Pass `threshold=False` for the old result.
+- `distance_folder_filename`, `distance_folder_content` and `distance_file_content` are 11 to 50
+  times faster when one target folder is compared against many baseline folders, with identical
+  results. The MCP server keeps each folder's and file's word counts between calls and drops them
+  on remask, on a content-format change and on `set_folder_names`.
 
 ### Fixed
 
