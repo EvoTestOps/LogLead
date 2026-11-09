@@ -285,10 +285,13 @@ def anomaly_line_content(
              for name in names],
             how="vertical_relaxed",
         )
+        # The text columns have one chunk per target and the score columns one in
+        # total; filtering such a frame copies all of it on each of the filters
+        # below, so memory grows with the square of the number of targets.
         scored_group = run_anomaly_detection(
             baseline_lines, target_lines, field,
             detectors=detectors, vectorizer=vectorizer, detector_params=detector_params,
-        )
+        ).rechunk()
         score_cols = [
             col for _, col in DETECTORS.values() if col in scored_group.columns
         ]
