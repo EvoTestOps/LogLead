@@ -63,6 +63,12 @@ MAX_VOCABULARIES = 8
 #: pairwise distance per pair of baseline log folders to build.
 MAX_CLEAN_RANGES = 16
 
+#: Word counts a session keeps for the distance tools, one per log folder or per
+#: (log folder, file name). Bounded by entries and by distinct words in total:
+#: a folder of unmasked lines can hold a million distinct tokens.
+MAX_FOLDER_COUNTS = 10_000
+MAX_FOLDER_COUNT_WORDS = 5_000_000
+
 
 def default_cache_dir():
     """Cache root: ``$LOGLEAD_MCP_CACHE``, else ``$XDG_CACHE_HOME/loglead-mcp``."""
@@ -125,6 +131,9 @@ class Session:
     #: key -> clean range. See cached_clean_range. Cleared with vocabularies.
     clean_ranges: "OrderedDict[tuple, pl.DataFrame]" = dataclass_field(
         default_factory=OrderedDict)
+    #: key -> word counts. See cached_folder_counts. Cleared with vocabularies.
+    folder_counts: "OrderedDict[tuple, tuple]" = dataclass_field(default_factory=OrderedDict)
+    _folder_count_words: int = 0
     _dirty: bool = False
 
     # -- introspection ----------------------------------------------------- #
@@ -264,6 +273,30 @@ class Session:
         """
         return self._cached(self.clean_ranges, MAX_CLEAN_RANGES, key, build)
 
+    def cached_folder_counts(self, key, build):
+        """A folder's (or file's) word counts for ``key``: kept from an earlier
+        call, else ``build()``. The ``get_counts`` hook of the distance tools."""
+        self.touch()
+        cache = self.folder_counts
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+        value = build()
+        cache[key] = value
+        self._folder_count_words += len(value.counts)
+        while len(cache) > 1 and (len(cache) > MAX_FOLDER_COUNTS
+                                  or self._folder_count_words > MAX_FOLDER_COUNT_WORDS):
+            _, evicted = cache.popitem(last=False)
+            self._folder_count_words -= len(evicted.counts)
+        return value
+
+    def clear_content_caches(self):
+        """Drop everything computed from the text or the folder names."""
+        self.vocabularies.clear()
+        self.clean_ranges.clear()
+        self.folder_counts.clear()
+        self._folder_count_words = 0
+
     def _cached(self, cache, limit, key, build):
         self.touch()
         if key in cache:
@@ -308,8 +341,7 @@ class Session:
         if derived and any(self.content_source.get(col, field) != field for col in derived):
             stale = [col for col in derived if col in self.df.columns]
             self.df = self.df.drop(stale)
-            self.vocabularies.clear()
-            self.clean_ranges.clear()
+            self.clear_content_caches()
             self._dirty = True
 
         before = set(self.df.columns)
@@ -620,8 +652,7 @@ class SessionStore:
 
         discarded = list(session.results)
         session.results.clear()
-        session.vocabularies.clear()
-        session.clean_ranges.clear()
+        session.clear_content_caches()
 
         # A restored frame already matches its parquet; flushing it would only
         # rewrite the file it was just read from.
@@ -659,8 +690,7 @@ class SessionStore:
             session.cache_path = self.cache_dir / f"{session.root_label}-{digest}.parquet"
 
         session.df = df
-        session.vocabularies.clear()  # keyed on folder names
-        session.clean_ranges.clear()
+        session.clear_content_caches()  # keyed on folder names
         session.folder_names = folder_names
         session.keep_original_folder_name = keep_original
         session._dirty = True

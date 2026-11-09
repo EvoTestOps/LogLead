@@ -1446,7 +1446,7 @@ def distance_folder_content(
     session.ensure_content(mask, content_format)
     results, session.df = distance.distance_folder_content(
         session.df, target_folder, baseline_folders, mask, content_format, vectorizer,
-        measures,
+        measures, session.cached_folder_counts,
     )
     session.flush()
     artifact = _write(
@@ -1536,7 +1536,7 @@ def distance_file_content(
     session.ensure_content(mask, content_format)
     results, session.df = distance.distance_file_content(
         session.df, target_folder, baseline_folders, target_files, mask,
-        content_format, vectorizer, measures,
+        content_format, vectorizer, measures, session.cached_folder_counts,
     )
     session.flush()
     artifact = _write(

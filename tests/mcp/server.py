@@ -8,7 +8,7 @@ the exit code is non-zero if anything failed.
 Run it with::
 
     uv run tests/mcp/server.py                     # everything
-    uv run tests/mcp/server.py --only hadoop       # one stage: data, hadoop, hdfs, split, detect, crash, multi_root, threshold
+    uv run tests/mcp/server.py --only hadoop       # one stage: data, hadoop, hdfs, split, detect, crash, multi_root, threshold, word_counts
     uv run tests/mcp/server.py --regenerate        # rebuild the log roots first
     uv run tests/mcp/server.py --keep-artifacts    # keep the tables and plots written
 
@@ -2084,6 +2084,145 @@ def stage_threshold(check, workdir):
 
 
 # --------------------------------------------------------------------------- #
+# Stage 19 -- distance word counts, against LogDistance pair by pair
+# --------------------------------------------------------------------------- #
+
+def _logdistance_rows(df, target, baselines, field, measures, vectorizer, file_name=None):
+    """What distance_folder_content / distance_file_content computed before they
+    counted words: one LogDistance per (target, baseline folder)."""
+    from loglead import LogDistance
+
+    def rows_of(folder):
+        keep = pl.col("folder") == folder
+        if file_name is not None:
+            keep = keep & (pl.col("file_name") == file_name)
+        return df.filter(keep)
+
+    out = []
+    for baseline in baselines:
+        other = rows_of(baseline)
+        if file_name is not None and other.height == 0:
+            continue
+        pair = LogDistance(rows_of(target), other, field=field,
+                           vectorizer=log_root.create_vectorizer(vectorizer))
+        out.append({"baseline_folder": baseline, "target_lines": pair.size1,
+                    "baseline_lines": pair.size2,
+                    **{m: getattr(pair, distance.DISTANCE_MEASURES[m])() for m in measures}})
+    return out
+
+
+def _same_rows(actual, expected):
+    # Exact: rank_sum ranks near-zero cosines that differ only by rounding, so
+    # a value off in the last bit can move a row's rank_sum by tens.
+    return len(actual) == len(expected) and all(
+        all(got[key] == value for key, value in want.items())
+        for got, want in zip(actual, expected))
+
+
+def stage_word_counts(check, workdir):
+    """distance_folder_content and distance_file_content count each folder's
+    words once and keep the counts in the session. Their values must equal one
+    LogDistance per pair, including where a side has no words, and the kept
+    counts must not survive a remask or a rename."""
+    check.section("19. distance word counts (synthetic)")
+
+    root = os.path.join(workdir, "word-counts-root")
+    for index in range(10):
+        folder = os.path.join(root, f"run_{index}")
+        os.makedirs(folder)
+        for name in ("a.log", "b.log", "c.log"):
+            if index == 3 and name == "b.log":
+                continue  # a file one folder lacks
+            if index >= 8 or (index == 2 and name == "c.log"):
+                # Lines CountVectorizer finds no word in: runs 8 and 9 have no
+                # words at all, so 8 vs 9 is None and 8 vs any other is 1.0.
+                lines = ["- a -\n"] * 5
+            elif index == 4 and name == "a.log":
+                lines = []  # an empty file
+            else:
+                lines = [f"INFO user{(index * j) % 7} from 10.0.{index}.{j} took {j * index} ms "
+                         f"in {name}\n" for j in range(15 + index)]
+                lines += ["ERROR disk failure on node 192.168.1.9\n"] * (index % 3)
+            with open(os.path.join(folder, name), "w") as handle:
+                handle.writelines(lines)
+    folders = [f"run_{index}" for index in range(10)]
+
+    previous = server.STORE
+    server.STORE = SessionStore(cache_dir=os.path.join(workdir, "word-counts-cache"),
+                                output_root=os.path.join(workdir, "word-counts-output"))
+    try:
+        server.open_log_root(path=root, session_id="counts")
+        session = server.STORE.get("counts")
+        grid = [(True, "Count", distance.DEFAULT_MEASURES),
+                (False, "Count", distance.DEFAULT_MEASURES),
+                (True, "Count", ["cosine", "compression"]),
+                (True, "Tfidf", distance.DEFAULT_MEASURES)]
+        for mask, vectorizer, measures in grid:
+            df, field = session.ensure_content(mask, "Words")
+            label = f"mask={mask}, {vectorizer}, {'+'.join(measures)}"
+            folder_ok = file_ok = True
+            for target in ("run_0", "run_3", "run_8", "run_9"):
+                baselines = [name for name in folders if name != target]
+                got, _ = distance.distance_folder_content(
+                    df, target, "ALL", mask, "Words", vectorizer, measures,
+                    session.cached_folder_counts)
+                folder_ok &= _same_rows(got.to_dicts(), _logdistance_rows(
+                    df, target, baselines, field, measures, vectorizer))
+                got, _ = distance.distance_file_content(
+                    df, target, "ALL", "ALL", mask, "Words", vectorizer, measures,
+                    session.cached_folder_counts)
+                expected = []
+                for baseline in baselines:
+                    for file_name in ("a.log", "b.log", "c.log"):
+                        if df.filter((pl.col("folder") == target)
+                                     & (pl.col("file_name") == file_name)).height:
+                            expected += [{"file_name": file_name, **row} for row in
+                                         _logdistance_rows(df, target, [baseline], field,
+                                                           measures, vectorizer, file_name)]
+                file_ok &= _same_rows(got.to_dicts(), expected)
+            check.ok(f"distance_folder_content equals LogDistance per pair ({label})", folder_ok)
+            check.ok(f"distance_file_content equals LogDistance per pair ({label})", file_ok)
+
+        first = server.distance_folder_content("counts", "run_0", threshold=False, max_rows=100)
+        kept = len(session.folder_counts)
+        again = server.distance_folder_content("counts", "run_1", threshold=False, max_rows=100)
+        check.eq("a second target reuses the kept word counts", len(session.folder_counts), kept)
+        check.ok("...and still compares against every other folder", again["n_rows"] == 9)
+
+        server.remask_log_root("counts", "myllari_extended")
+        check.eq("a remask drops the kept word counts", len(server.STORE.get("counts")
+                                                            .folder_counts), 0)
+        remasked = server.distance_folder_content("counts", "run_0", threshold=False,
+                                                  max_rows=100)
+        server.open_log_root(path=root, session_id="counts-fresh",
+                             mask_pattern="myllari_extended")
+        fresh = server.distance_folder_content("counts-fresh", "run_0", threshold=False,
+                                               max_rows=100)
+        check.ok("the mask changes the distances, so the next check can fail",
+                 remasked["rows"] != first["rows"])
+        check.ok("after a remask the distances equal a fresh session with that mask",
+                 remasked["rows"] == fresh["rows"], f"{remasked['rows'][:2]} vs {fresh['rows'][:2]}")
+
+        server.set_folder_names("counts", {"run_1": "run_2", "run_2": "run_1"},
+                                keep_original_folder_name=False)
+        session = server.STORE.get("counts")
+        check.eq("a rename drops the kept word counts", len(session.folder_counts), 0)
+        renamed = server.distance_file_content("counts", "run_0", threshold=False,
+                                               max_rows=1000)
+        df, field = session.ensure_content(True, "Words")
+        expected = [row for file_name in ("a.log", "b.log", "c.log") for row in
+                    _logdistance_rows(df, "run_0", [name for name in session.folders
+                                                    if name != "run_0"],
+                                      field, distance.DEFAULT_MEASURES, "Count", file_name)]
+        check.ok("after a rename the distances follow the folders' new names",
+                 {(row["baseline_folder"], row["baseline_lines"]) for row in renamed["rows"]}
+                 == {(row["baseline_folder"], row["baseline_lines"]) for row in expected},
+                 str(renamed["rows"][:2]))
+    finally:
+        server.STORE = previous
+
+
+# --------------------------------------------------------------------------- #
 # Stage 14 -- BGL: the real single-file case, opt-in
 # --------------------------------------------------------------------------- #
 
@@ -2166,13 +2305,13 @@ def stage_bgl(check, datasets_folder, workdir):
 # --------------------------------------------------------------------------- #
 
 STAGES = ("data", "hadoop", "hdfs", "split", "detect", "crash", "multi_root", "threshold",
-          "bgl")
+          "word_counts", "bgl")
 
 #: What runs when no --only is given. 'bgl' is out because it needs the 743 MB
 #: loghub download and writes a second copy of it; everything else here runs on
 #: data this suite builds for itself.
 DEFAULT_STAGES = ("data", "hadoop", "hdfs", "split", "detect", "crash", "multi_root",
-                  "threshold")
+                  "threshold", "word_counts")
 
 
 def main():
@@ -2246,6 +2385,8 @@ def main():
             run_stage(check, stage_multi_root, check, workdir)
         if "threshold" in stages:
             run_stage(check, stage_threshold, check, workdir)
+        if "word_counts" in stages:
+            run_stage(check, stage_word_counts, check, workdir)
         if "bgl" in stages:
             run_stage(check, stage_bgl, check, datasets_folder, workdir)
     finally:

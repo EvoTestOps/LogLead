@@ -25,6 +25,10 @@ baseline folders differ from each other, which ``scale_to_clean_range`` then
 places the target against.
 """
 
+import math
+from collections import Counter
+from typing import NamedTuple
+
 import numpy as np
 import polars as pl
 
@@ -54,28 +58,23 @@ def distance_folder_filename(df, target_folder, baseline_folders="ALL"):
         and ``overlap distance``.
     """
     target_df, baseline_folder_names = log_root.prepare_folders(df, target_folder, baseline_folders)
-    target_files = target_df.select("file_name").unique()
+    target_files = set(target_df.get_column("file_name").to_list())
+    files = {name: set(part.get_column("file_name").to_list()) for (name,), part in
+             df.filter(pl.col("folder").is_in(baseline_folder_names))
+             .select("folder", "file_name").unique()
+             .partition_by("folder", as_dict=True).items()}
 
     results = []
     for other_folder in baseline_folder_names:
-        other_files = df.filter(pl.col("folder") == other_folder).select("file_name").unique()
-        other_series = other_files.get_column("file_name")
-        target_series = target_files.get_column("file_name")
-
-        # .implode() because polars 1.x deprecated passing a bare Series here:
-        # a same-dtype collection is ambiguous between "is in this set" and an
-        # element-wise comparison, and imploding says which one is meant.
-        only_in_target = target_files.filter(~pl.col("file_name").is_in(other_series.implode())).height
-        only_in_baseline = other_files.filter(~pl.col("file_name").is_in(target_series.implode())).height
-        intersection = target_files.filter(pl.col("file_name").is_in(other_series.implode())).height
-        union = pl.concat([target_files, other_files]).unique().height
-
-        smaller = min(target_files.height, other_files.height)
+        other_files = files.get(other_folder, set())
+        intersection = len(target_files & other_files)
+        union = len(target_files | other_files)
+        smaller = min(len(target_files), len(other_files))
         results.append({
             "target_folder": target_folder,
             "baseline_folder": other_folder,
-            "files only in target": only_in_target,
-            "files only in baseline": only_in_baseline,
+            "files only in target": len(target_files - other_files),
+            "files only in baseline": len(other_files - target_files),
             "union": union,
             "intersection": intersection,
             "jaccard distance": 1 - (intersection / union) if union else None,
@@ -87,15 +86,39 @@ def distance_folder_filename(df, target_folder, baseline_folders="ALL"):
     return pl.DataFrame(results)
 
 
+def _compare(target, other, target_counts, other_counts, field, measures, vectorizer):
+    """One result row's sizes and distances. ``target``/``other`` are
+    zero-argument functions giving the rows, called only when a measure needs
+    LogDistance; the WordCounts serve the rest."""
+    counted, paired = _split_measures(measures, vectorizer)
+    if paired:
+        distance = LogDistance(target(), other(),
+                               vectorizer=log_root.create_vectorizer(vectorizer), field=field)
+        values = {name: getattr(distance, DISTANCE_MEASURES[name])() for name in paired}
+        sizes = (distance.size1, distance.size2)
+    else:
+        values = {}
+        sizes = None if counted else (target().height, other().height)
+    if counted:
+        a, b = target_counts(), other_counts()
+        values.update(_counts_distances(a, b, counted))
+        sizes = (a.lines, b.lines)
+    return sizes, {name: values[name] for name in measures}
+
+
 def distance_folder_content(
     df, target_folder, baseline_folders="ALL", mask=True,
-    content_format="Words", vectorizer="Count", measures=None,
+    content_format="Words", vectorizer="Count", measures=None, get_counts=None,
 ):
     """Compare log folders by their whole log text.
 
     :param measures: subset of :data:`DISTANCE_MEASURES` to compute. ``None``
         computes :data:`DEFAULT_MEASURES` (all but ``compression``); a measure
         left out is skipped entirely, not just hidden -- narrowing this is how one measure's own cost is isolated.
+    :param get_counts: optional ``get_counts(key, build)`` that keeps each
+        folder's word counts between calls, as ``get_range`` keeps clean ranges.
+        With Count, cosine, jaccard and containment come from those counts and
+        equal what LogDistance gives.
     :returns: ``(results_df, df)`` -- one row per baseline log folder with the
         requested distances plus ``zscore_sum``/``rank_sum`` over just those, and
         the (possibly enhanced) input frame so the caller can retain any newly
@@ -103,22 +126,31 @@ def distance_folder_content(
     """
     measures = _resolve_measures(measures)
     df, field = log_root.prepare_content(df, mask, content_format)
-    vectorizer_class = log_root.create_vectorizer(vectorizer)
+    log_root.create_vectorizer(vectorizer)
     target_df, baseline_folder_names = log_root.prepare_folders(df, target_folder, baseline_folders)
 
+    # One pass over the frame, and only if a folder's counts are not already kept.
+    parts = _lazy(lambda: {name: part for (name,), part in
+                           df.filter(pl.col("folder").is_in(baseline_folder_names))
+                           .select("folder", field).partition_by("folder", as_dict=True).items()})
+
+    def frame_of(folder, _file_name):
+        return target_df if folder == target_folder else parts()[folder]
+
+    counts = _counts_getter(field, mask, content_format, get_counts, frame_of)
     results = []
     for other_folder in baseline_folder_names:
-        other_df = df.filter(pl.col("folder") == other_folder)
-        distance = LogDistance(target_df, other_df, vectorizer=vectorizer_class, field=field)
-        row = {
+        sizes, values = _compare(
+            lambda: target_df, lambda: parts()[other_folder],
+            lambda: counts(target_folder), lambda: counts(other_folder),
+            field, measures, vectorizer)
+        results.append({
             "target_folder": target_folder,
             "baseline_folder": other_folder,
-            "target_lines": distance.size1,
-            "baseline_lines": distance.size2,
-        }
-        for name in measures:
-            row[name] = getattr(distance, DISTANCE_MEASURES[name])()
-        results.append(row)
+            "target_lines": sizes[0],
+            "baseline_lines": sizes[1],
+            **values,
+        })
 
     results = scoring.add_combined_scores(results, scoring.DISTANCE_COLUMNS)
     return pl.DataFrame(results), df
@@ -145,14 +177,12 @@ def _count_pair_distances(folders, field, measures):
     folders. None where both folders have no words, as LogDistance returns for
     an empty vocabulary.
     """
-    from collections import Counter
-
     from scipy.sparse import csr_matrix
     from sklearn.feature_extraction.text import CountVectorizer
 
     size = len(folders)
     analyze = CountVectorizer().build_analyzer()
-    folder_counts = [Counter(analyze(_folder_text(folder, field))) for folder in folders]
+    folder_counts = [_word_counts(folder, field, analyze).counts for folder in folders]
     vocabulary = {}
     rows, columns, data = [], [], []
     for row, folder_count in enumerate(folder_counts):
@@ -170,20 +200,96 @@ def _count_pair_distances(folders, field, measures):
     norms = np.sqrt(np.asarray(counts.multiply(counts).sum(axis=1)).ravel())
     dots = (counts @ counts.T).toarray()
 
-    def pair(measure, i, j):
-        if words[i] == 0 and words[j] == 0:
-            return None
-        if measure == "cosine":
-            if norms[i] == 0 or norms[j] == 0:
-                return 1.0
-            return float(1 - dots[i, j] / (norms[i] * norms[j]))
-        if measure == "jaccard":
-            return float(1 - shared[i, j] / (words[i] + words[j] - shared[i, j]))
-        smaller = min(words[i], words[j])
-        return float(1 - shared[i, j] / smaller) if smaller > 0 else 1.0
-
-    return {measure: [[pair(measure, i, j) for j in range(size)] for i in range(size)]
+    return {measure: [[_count_distance(measure, words[i], words[j], shared[i, j],
+                                       norms[i], norms[j],
+                                       lambda i=i, j=j: dots[i, j] / (norms[i] * norms[j]))
+                       for j in range(size)]
+                      for i in range(size)]
             for measure in measures}
+
+
+class WordCounts(NamedTuple):
+    """One folder's (or one file's) words as CountVectorizer counts them."""
+    lines: int
+    counts: Counter
+    norm: float
+
+
+def _word_counts(frame, field, analyze):
+    counts = Counter(analyze(_folder_text(frame, field)))
+    return WordCounts(frame.height, counts, math.sqrt(sum(c * c for c in counts.values())))
+
+
+def _count_distance(measure, words_a, words_b, shared, norm_a, norm_b, similarity):
+    """cosine, jaccard or containment from word counts, with LogDistance's
+    edge cases: None when neither side has a word, 1.0 when only one has.
+    ``similarity()`` gives the cosine similarity."""
+    if words_a == 0 and words_b == 0:
+        return None
+    if measure == "cosine":
+        if norm_a == 0 or norm_b == 0:
+            return 1.0
+        return float(1 - similarity())
+    if measure == "jaccard":
+        return float(1 - shared / (words_a + words_b - shared))
+    smaller = min(words_a, words_b)
+    return float(1 - shared / smaller) if smaller > 0 else 1.0
+
+
+def _counts_distances(a, b, measures):
+    """_count_distance for each of ``measures`` between two WordCounts.
+
+    Cosine is summed the way sklearn's cosine_similarity sums it -- each count
+    divided by its own norm, products added in vocabulary (sorted word) order --
+    so the value equals LogDistance's to the last bit. Files identical in both
+    folders come out at a rounding error from 0 rather than 0, and how those
+    near-zero values order decides their rank_sum.
+    """
+    small, large = (a, b) if len(a.counts) <= len(b.counts) else (b, a)
+    shared_words = [word for word in small.counts if word in large.counts]
+
+    def similarity():
+        total = 0.0
+        for word in sorted(shared_words):
+            total += (a.counts[word] / a.norm) * (b.counts[word] / b.norm)
+        return total
+
+    return {measure: _count_distance(measure, len(a.counts), len(b.counts), len(shared_words),
+                                     a.norm, b.norm, similarity)
+            for measure in measures}
+
+
+def _split_measures(measures, vectorizer):
+    """(measures computed from word counts, measures that need LogDistance)."""
+    counted = [m for m in measures if vectorizer == "Count" and m != "compression"]
+    return counted, [m for m in measures if m not in counted]
+
+
+def _counts_getter(field, mask, content_format, get_counts, frame_of):
+    """counts(folder, file_name) -> WordCounts, through get_counts(key, build)
+    when given. ``frame_of(folder, file_name)`` gives the rows to count."""
+    from sklearn.feature_extraction.text import CountVectorizer
+
+    analyze = CountVectorizer().build_analyzer()
+
+    def counts(folder, file_name=None):
+        def build():
+            return _word_counts(frame_of(folder, file_name), field, analyze)
+        if get_counts is None:
+            return build()
+        return get_counts(("words", folder, file_name, mask, content_format), build)
+    return counts
+
+
+def _lazy(build):
+    """build() on first call, then the same value."""
+    held = []
+
+    def get():
+        if not held:
+            held.append(build())
+        return held[0]
+    return get
 
 
 def _content_pair_distances(folders, field, measures, vectorizer):
@@ -192,8 +298,7 @@ def _content_pair_distances(folders, field, measures, vectorizer):
     fit per pair; compression, and every measure under Tfidf, go pair by pair.
     Unordered pairs suffice: cosine, jaccard and containment are symmetric,
     compression nearly so."""
-    vectorized = [m for m in measures if vectorizer == "Count" and m != "compression"]
-    paired = [m for m in measures if m not in vectorized]
+    vectorized, paired = _split_measures(measures, vectorizer)
     values = {}
     if vectorized:
         values.update(_count_pair_distances(folders, field, vectorized))
@@ -321,7 +426,7 @@ def scale_to_clean_range(results, clean):
 
 def distance_file_content(
     df, target_folder, baseline_folders="ALL", target_files="ALL", mask=True,
-    content_format="Words", vectorizer="Count", measures=None,
+    content_format="Words", vectorizer="Count", measures=None, get_counts=None,
 ):
     """Compare each file against the same-named file in other log folders.
 
@@ -331,13 +436,14 @@ def distance_file_content(
     :param measures: subset of :data:`DISTANCE_MEASURES` to compute. ``None``
         computes :data:`DEFAULT_MEASURES` (all but ``compression``); a measure
         left out is skipped entirely, not just hidden -- narrowing this is how one measure's own cost is isolated.
+    :param get_counts: as in :func:`distance_folder_content`, per (folder, file).
     :returns: ``(results_df, df)`` -- one row per (file, baseline log folder),
         with the requested distances plus ``zscore_sum``/``rank_sum`` over
         just those.
     """
     measures = _resolve_measures(measures)
     df, field = log_root.prepare_content(df, mask, content_format)
-    vectorizer_class = log_root.create_vectorizer(vectorizer)
+    log_root.create_vectorizer(vectorizer)
     target_df, baseline_folder_names = log_root.prepare_folders(df, target_folder, baseline_folders)
 
     wanted = None
@@ -348,39 +454,46 @@ def distance_file_content(
     if wanted is not None:
         target_names &= wanted
 
-    pairs, target_files_df = {}, {}
-    if target_names:
-        wanted_names = list(target_names)
-        pairs = (df.filter(pl.col("folder").is_in(baseline_folder_names)
-                           & pl.col("file_name").is_in(wanted_names))
-                 .partition_by(["folder", "file_name"], as_dict=True))
-        target_files_df = {key[0]: part for key, part in
-                           target_df.filter(pl.col("file_name").is_in(wanted_names))
-                           .partition_by("file_name", as_dict=True).items()}
+    wanted_names = list(target_names)
+    columns = list(dict.fromkeys(["folder", "file_name", field]))
+    baseline_rows = (df.filter(pl.col("folder").is_in(baseline_folder_names)
+                               & pl.col("file_name").is_in(wanted_names)) if target_names
+                     else df.clear())
     names_per_folder = {}
-    for folder_name, file_name in pairs:
+    for folder_name, file_name in baseline_rows.select("folder", "file_name").unique().iter_rows():
         names_per_folder.setdefault(folder_name, []).append(file_name)
+    # Split the rows only when a (folder, file) has no kept counts, or LogDistance needs them.
+    pairs = _lazy(lambda: baseline_rows.select(columns)
+                  .partition_by(["folder", "file_name"], as_dict=True))
+    target_files_df = _lazy(lambda: {key[0]: part for key, part in
+                                     target_df.filter(pl.col("file_name").is_in(wanted_names))
+                                     .select(columns).partition_by("file_name", as_dict=True)
+                                     .items()})
 
+    def frame_of(folder, file_name):
+        if folder == target_folder:
+            return target_files_df()[file_name]
+        return pairs()[(folder, file_name)]
+
+    counts = _counts_getter(field, mask, content_format, get_counts, frame_of)
     results = []
     # Comparison-folder order, then file name sorted within it -- the order the
     # per-folder loop produced, so the table reads the same as before.
     for other_folder in baseline_folder_names:
         for file_name in sorted(names_per_folder.get(other_folder, ())):
             # LogDelta dropped `vectorizer` here, silently always using Count.
-            distance = LogDistance(
-                target_files_df[file_name], pairs[(other_folder, file_name)],
-                vectorizer=vectorizer_class, field=field
-            )
-            row = {
+            sizes, values = _compare(
+                lambda: frame_of(target_folder, file_name), lambda: frame_of(other_folder, file_name),
+                lambda: counts(target_folder, file_name), lambda: counts(other_folder, file_name),
+                field, measures, vectorizer)
+            results.append({
                 "file_name": file_name,
                 "target_folder": target_folder,
                 "baseline_folder": other_folder,
-                "target_lines": distance.size1,
-                "baseline_lines": distance.size2,
-            }
-            for name in measures:
-                row[name] = getattr(distance, DISTANCE_MEASURES[name])()
-            results.append(row)
+                "target_lines": sizes[0],
+                "baseline_lines": sizes[1],
+                **values,
+            })
 
     # LogDelta recomputed this inside the comparison loop, over a growing list.
     results = scoring.add_combined_scores(results, scoring.DISTANCE_COLUMNS)
