@@ -54,8 +54,74 @@ DEFAULT_DETECTORS = list(DETECTORS)
 _NO_LABELS = "WARNING! data has no labels. Only unsupervised methods will work."
 
 
+def _identity(tokens):
+    return tokens
+
+
+def _params_key(detector_params):
+    return tuple(sorted((name, tuple(sorted(value.items())))
+                        for name, value in (detector_params or {}).items()))
+
+
+def model_key(key, lines, file_name, train_df, vectorizer, detectors, detector_params):
+    """What a fit on ``train_df`` depends on, for run_anomaly_detection's get_model.
+    ``key`` names what the content column was built from. The folders are read off
+    the training rows, so the main fit of a call and a leave-one-out fit of another
+    call that train on the same folders share a key."""
+    folders = tuple(sorted(train_df.get_column("folder").unique().to_list()))
+    return ("anomaly-model", *key, lines, file_name, vectorizer,
+            tuple(detectors or DEFAULT_DETECTORS), _params_key(detector_params), folders)
+
+
+def _detector_names(detectors):
+    unknown = [d for d in detectors if d not in DETECTORS and d not in _DEPRECATED_DETECTOR_ALIASES]
+    if unknown:
+        raise ValueError(
+            f"Unknown detectors {unknown}. Valid options: {DEFAULT_DETECTORS}"
+        )
+    names = []
+    for name in detectors:
+        lookup_name = name
+        if name in _DEPRECATED_DETECTOR_ALIASES:
+            lookup_name = _DEPRECATED_DETECTOR_ALIASES[name]
+            warnings.warn(
+                f"Detector name {name!r} is deprecated, use {lookup_name!r} instead.",
+                DeprecationWarning,
+                stacklevel=3,
+            )
+        names.append((name, lookup_name))
+    return names
+
+
+def _fit(train_df, field, names, vectorizer_class, detector_params):
+    """The fitted vectorizers and detectors of a fit on ``train_df``, without the
+    data: the AnomalyDetector holds the train and test frames and matrices, which a
+    cache entry must not keep alive."""
+    sad = AnomalyDetector(item_list_col=field, print_scores=False, auc_roc=True)
+    sad.train_df = train_df
+    # prepare_train_test_data also vectorizes a test frame, and Tfidf refuses an
+    # empty one.
+    sad.test_df = train_df.head(1)
+    sad.prepare_train_test_data(vectorizer_class=vectorizer_class)
+    models = {}
+    for name, lookup_name in names:
+        # OOVDetector fits nothing and reads the test frame it was built with,
+        # so it is built anew for each test frame.
+        if lookup_name == "OOVDetector":
+            continue
+        getattr(sad, DETECTORS[lookup_name][0])(**detector_params.get(name, {}))
+        models[lookup_name] = (sad.model, sad.filter_anos)
+    for vectorizer in (sad.vectorizer, sad.vectorizer_no_anos):
+        # The List[Utf8] analyzer is a bound method of the AnomalyDetector.
+        if getattr(vectorizer, "analyzer", None) == sad.identity_function:
+            vectorizer.analyzer = _identity
+    return {"vectorizer": sad.vectorizer, "vectorizer_no_anos": sad.vectorizer_no_anos,
+            "models": models}
+
+
 def run_anomaly_detection(
     train_df, test_df, field, detectors=None, vectorizer="Count", detector_params=None,
+    get_model=None, key=None,
 ):
     """Score every row of ``test_df`` against a model fitted on ``train_df``.
 
@@ -64,14 +130,12 @@ def run_anomaly_detection(
     :param detector_params: per-detector kwargs, e.g.
         ``{"KMeans": {"n_clusters": 3}, "RarityDetector": {"threshold": 100}}``.
         Forwarded to the ``train_*`` method; LogDelta hardcoded these.
+    :param get_model: get_model(key, build) lets a caller keep fitted models
+        across calls; ``key``, from :func:`model_key`, names the fit.
     :returns: ``test_df`` with one score column per detector appended.
     """
     detectors = DEFAULT_DETECTORS if detectors is None else list(detectors)
-    unknown = [d for d in detectors if d not in DETECTORS and d not in _DEPRECATED_DETECTOR_ALIASES]
-    if unknown:
-        raise ValueError(
-            f"Unknown detectors {unknown}. Valid options: {DEFAULT_DETECTORS}"
-        )
+    names = _detector_names(detectors)
     detector_params = detector_params or {}
 
     vectorizer_class = log_root.create_vectorizer(vectorizer)
@@ -81,24 +145,36 @@ def run_anomaly_detection(
     sad.test_df = test_df
     with warnings.catch_warnings():
         warnings.filterwarnings("ignore", _NO_LABELS, UserWarning)
-        sad.prepare_train_test_data(vectorizer_class=vectorizer_class)
+        if get_model is None:
+            sad.prepare_train_test_data(vectorizer_class=vectorizer_class)
+            fitted = {}
+        else:
+            fitted = get_model(key, lambda: _fit(train_df, field, names, vectorizer_class,
+                                                 detector_params))
+            # As prepare_train_test_data does it, with the kept vectorizers.
+            sad.X_train = sad.X_train_no_anos = None
+            sad.labels_train = []
+            sad.vectorizer = fitted["vectorizer"]
+            sad.vectorizer_no_anos = fitted["vectorizer_no_anos"]
+            sad.X_test, sad.labels_test, _ = sad._prepare_data(test_df, sad.vectorizer)
+            if sad.vectorizer_no_anos is sad.vectorizer:
+                sad.X_test_no_anos, sad.labels_test_no_anos = sad.X_test, sad.labels_test
+            else:
+                sad.X_test_no_anos, sad.labels_test_no_anos, _ = sad._prepare_data(
+                    test_df, sad.vectorizer_no_anos)
+            fitted = fitted["models"]
 
         # Start from the full test frame so every level keeps its context
         # columns (m_message, file_name, folder). LogDelta started from whichever
         # detector happened to run first and kept only the score when that was
         # not KMeans.
         result = test_df
-        for name in detectors:
-            lookup_name = name
-            if name in _DEPRECATED_DETECTOR_ALIASES:
-                lookup_name = _DEPRECATED_DETECTOR_ALIASES[name]
-                warnings.warn(
-                    f"Detector name {name!r} is deprecated, use {lookup_name!r} instead.",
-                    DeprecationWarning,
-                    stacklevel=2,
-                )
+        for name, lookup_name in names:
             method_name, out_col = DETECTORS[lookup_name]
-            getattr(sad, method_name)(**detector_params.get(name, {}))
+            if lookup_name in fitted:
+                sad.model, sad.filter_anos = fitted[lookup_name]
+            else:
+                getattr(sad, method_name)(**detector_params.get(name, {}))
             scores = sad.predict().select(pl.col("pred_ano_proba").alias(out_col))
             result = result.with_columns(scores)
 
@@ -185,7 +261,7 @@ def anomaly_folder(
 
 def anomaly_file_content(
     df, target_folder, baseline_folders="ALL", target_files="ALL", detectors=None, mask=True,
-    content_format="Words", vectorizer="Count", detector_params=None,
+    content_format="Words", vectorizer="Count", detector_params=None, get_model=None,
 ):
     """Score each file of the target log folder against the same file elsewhere.
 
@@ -198,6 +274,9 @@ def anomaly_file_content(
     That makes this level meaningless on a log root where every log folder holds
     one uniquely-named file -- a split single file, say -- because no name is
     shared. Use :func:`anomaly_folder` there.
+
+    get_model(key, build) lets a caller keep the fitted models across calls, as
+    in :func:`run_anomaly_detection`.
 
     :returns: ``(results_df, df)`` -- one row per (target log folder, file).
     """
@@ -233,6 +312,9 @@ def anomaly_file_content(
         scored = run_anomaly_detection(
             baseline_agg, target_agg, field,
             detectors=detectors, vectorizer=vectorizer, detector_params=detector_params,
+            get_model=get_model,
+            key=model_key((mask, content_format), False, file_name, baseline_agg, vectorizer,
+                          detectors, detector_params),
         )
         scored = scored.rename({"folder": "target_folder"}).with_columns(
             pl.lit(file_name).alias("file_name"),
@@ -256,12 +338,15 @@ def anomaly_file_content(
 
 def anomaly_line_content(
     df, target_folder, baseline_folders="ALL", target_files="ALL", detectors=None, mask=True,
-    content_format="Words", vectorizer="Count", detector_params=None,
+    content_format="Words", vectorizer="Count", detector_params=None, get_model=None,
 ):
     """Score every line of a target file against the same file elsewhere.
 
     This is the drill-down level: each row is one real log line, so the score
     sits next to the message that earned it.
+
+    get_model(key, build) lets a caller keep the fitted models across calls, as
+    in :func:`run_anomaly_detection`.
 
     :returns: ``(per_file, df)`` where ``per_file`` is a list of
         ``(target_folder, file_name, scored_df)``. Each ``scored_df`` carries
@@ -291,6 +376,9 @@ def anomaly_line_content(
         scored_group = run_anomaly_detection(
             baseline_lines, target_lines, field,
             detectors=detectors, vectorizer=vectorizer, detector_params=detector_params,
+            get_model=get_model,
+            key=model_key((mask, content_format), True, file_name, baseline_lines, vectorizer,
+                          detectors, detector_params),
         ).rechunk()
         score_cols = [
             col for _, col in DETECTORS.values() if col in scored_group.columns
@@ -317,7 +405,7 @@ _DETECTOR_OF = {column: name for name, (_, column) in DETECTORS.items()}
 
 
 def _left_out_scores(df, field, name, clean_names, lines, detectors, vectorizer,
-                     detector_params):
+                     detector_params, file_name, get_model, key):
     """Score clean folder ``name`` with the other clean folders as the baseline,
     as it would be scored if it were the target. Per detector, the folder's score,
     or with ``lines`` its highest line score. None when no other clean folder has
@@ -330,8 +418,10 @@ def _left_out_scores(df, field, name, clean_names, lines, detectors, vectorizer,
         train = log_root.aggregate_dataframe(train, "folder", field)
         test = log_root.aggregate_dataframe(test, "folder", field)
     try:
-        scored = run_anomaly_detection(train, test, field, detectors=detectors,
-                                       vectorizer=vectorizer, detector_params=detector_params)
+        scored = run_anomaly_detection(
+            train, test, field, detectors=detectors, vectorizer=vectorizer,
+            detector_params=detector_params, get_model=get_model,
+            key=model_key(key, lines, file_name, train, vectorizer, detectors, detector_params))
     except ValueError as error:
         # The baseline is one folder smaller than the target's, which can be too
         # few for the detector parameters (KMeans n_clusters=3 on two folders).
@@ -343,7 +433,7 @@ def _left_out_scores(df, field, name, clean_names, lines, detectors, vectorizer,
 
 def clean_range(df, field, clean_names, file_name=None, lines=False, detectors=None,
                 vectorizer="Count", detector_params=None, known=None, get_range=None,
-                key=()):
+                key=(), get_model=None):
     """How the detectors score clean runs, so a target's score can be read against
     them instead of needing a hand-picked threshold.
 
@@ -355,8 +445,8 @@ def clean_range(df, field, clean_names, file_name=None, lines=False, detectors=N
     folder name to scores the caller already has from exactly that baseline,
     which skips its fit; with target_folder="ALL" every sampled folder is
     known. ``file_name`` restricts both sides to that file. get_range(key,
-    build) lets a caller cache ranges across calls; ``key`` names what ``field``
-    was built from. None with fewer than MIN_CLEAN_FOLDERS clean folders.
+    build) lets a caller cache ranges across calls, and get_model(key, build)
+    the leave-one-out models; ``key`` names what ``field`` was built from. None with fewer than MIN_CLEAN_FOLDERS clean folders.
     """
     if len(clean_names) < MIN_CLEAN_FOLDERS:
         return None
@@ -370,7 +460,8 @@ def clean_range(df, field, clean_names, file_name=None, lines=False, detectors=N
             scores = known.get(name)
             if scores is None:
                 scores = _left_out_scores(base, field, name, clean_names, lines, detectors,
-                                          vectorizer, detector_params)
+                                          vectorizer, detector_params, file_name, get_model,
+                                          key)
             for column, value in (scores or {}).items():
                 values.setdefault(column, []).append(value)
         rows = [{"detector": _DETECTOR_OF[column], **scoring.range_row(values[column])}
@@ -379,9 +470,8 @@ def clean_range(df, field, clean_names, file_name=None, lines=False, detectors=N
 
     if get_range is None:
         return build()
-    params = tuple(sorted((name, tuple(sorted(value.items())))
-                          for name, value in (detector_params or {}).items()))
-    full_key = ("anomaly", *key, file_name, lines, vectorizer, tuple(detectors or ()), params,
+    full_key = ("anomaly", *key, file_name, lines, vectorizer, tuple(detectors or ()),
+                _params_key(detector_params),
                 tuple(names), tuple(clean_names))
     return get_range(full_key, build)
 

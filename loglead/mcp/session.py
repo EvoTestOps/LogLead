@@ -75,6 +75,11 @@ MAX_FOLDER_COUNT_WORDS = 5_000_000
 MAX_SEQUENCE_MODELS = 1_000
 MAX_SEQUENCE_MODEL_LINES = 2_000_000
 
+#: Fitted anomaly detectors a session keeps, one set per (baseline log folders,
+#: file name, settings). A set is about 0.5 MB, nearly all of it IsolationForest's
+#: trees, whatever the number of lines; the largest measured was 3.6 MB.
+MAX_ANOMALY_MODELS = 1_000
+
 
 def default_cache_dir():
     """Cache root: ``$LOGLEAD_MCP_CACHE``, else ``$XDG_CACHE_HOME/loglead-mcp``."""
@@ -143,6 +148,8 @@ class Session:
     #: key -> trained sequence detectors. See cached_sequence_model. Cleared with vocabularies.
     sequence_models: "OrderedDict[tuple, dict]" = dataclass_field(default_factory=OrderedDict)
     _sequence_model_lines: int = 0
+    #: key -> fitted anomaly detectors. See cached_anomaly_model. Cleared with vocabularies.
+    anomaly_models: "OrderedDict[tuple, dict]" = dataclass_field(default_factory=OrderedDict)
     _dirty: bool = False
 
     # -- introspection ----------------------------------------------------- #
@@ -318,6 +325,14 @@ class Session:
             self._sequence_model_lines -= evicted["n_lines"] if evicted else 0
         return value
 
+    def cached_anomaly_model(self, key, build):
+        """A fit's vectorizers and detectors for ``key``: kept from an earlier call,
+        else ``build()``. The ``get_model`` hook of the anomaly functions. A caller
+        that checks targets against overlapping sets of baseline log folders would
+        otherwise fit the same set many times, most of them in the clean ranges'
+        leave-one-out fits."""
+        return self._cached(self.anomaly_models, MAX_ANOMALY_MODELS, key, build)
+
     def clear_content_caches(self):
         """Drop everything computed from the text or the folder names."""
         self.vocabularies.clear()
@@ -326,6 +341,7 @@ class Session:
         self._folder_count_words = 0
         self.sequence_models.clear()
         self._sequence_model_lines = 0
+        self.anomaly_models.clear()
 
     def _cached(self, cache, limit, key, build):
         self.touch()

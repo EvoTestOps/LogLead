@@ -8,7 +8,7 @@ the exit code is non-zero if anything failed.
 Run it with::
 
     uv run tests/mcp/server.py                     # everything
-    uv run tests/mcp/server.py --only hadoop       # one stage: data, hadoop, hdfs, split, detect, crash, multi_root, threshold, word_counts, line_tools
+    uv run tests/mcp/server.py --only hadoop       # one stage: data, hadoop, hdfs, split, detect, crash, multi_root, threshold, word_counts, line_tools, anomaly_models
     uv run tests/mcp/server.py --regenerate        # rebuild the log roots first
     uv run tests/mcp/server.py --keep-artifacts    # keep the tables and plots written
 
@@ -47,8 +47,10 @@ asserted.
 
 import argparse
 import asyncio
+import itertools
 import json
 import os
+import pickle
 import re
 import shutil
 import subprocess
@@ -56,6 +58,7 @@ import sys
 import tempfile
 import time
 import traceback
+import warnings
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -69,6 +72,7 @@ from loglead.delta import (anomaly, distance, log_root, scoring, sequence, split
 
 try:  # the MCP server is an optional extra, and its absence is not a test failure
     from loglead.mcp import server  # noqa: E402
+    from loglead.mcp import session as session_module  # noqa: E402
     from loglead.mcp.session import SessionStore  # noqa: E402
 except ImportError as exc:
     raise SystemExit(
@@ -2414,6 +2418,179 @@ def stage_line_tools(check, workdir):
         server.STORE = previous
 
 
+def _anomaly_model_frames():
+    """Train and test frames for the fit/score split: a Words field, a raw-text
+    field, and a labelled train frame, whose no-anomaly vectorizer differs."""
+    rng = numpy.random.default_rng(make_test_data.SEED)
+    vocabulary = [f"w{i}" for i in range(40)]
+
+    def frame(rows, labels=False):
+        words = [list(rng.choice(vocabulary, size=rng.integers(3, 9))) for _ in range(rows)]
+        data = {"folder": [f"f{i % 3}" for i in range(rows)], "e_words": words,
+                "m_message": [" ".join(line) for line in words]}
+        if labels:
+            data["anomaly"] = [i % 7 == 0 for i in range(rows)]
+        return pl.DataFrame(data)
+
+    return [("Words", "e_words", frame(60), frame(20), frame(25)),
+            ("raw text", "m_message", frame(60), frame(20), frame(25)),
+            ("labelled Words", "e_words", frame(60, labels=True), frame(20), frame(25))]
+
+
+def _scores(table, columns):
+    return table.sort("folder", "line_number").select(columns) if "line_number" in table.columns \
+        else table.sort("folder").select(columns)
+
+
+def stage_anomaly_models(check, workdir):
+    """The anomaly tools keep fitted models in the session: a kept model scores as it
+    did when fitted, a fit is done once per training set, and the kept models go
+    when the text or the folder names change."""
+    check.section("21. kept anomaly models (synthetic)")
+    from loglead import AnomalyDetector
+    params = {"KMeans": {"n_clusters": 3}, "RarityDetector": {"threshold": 50}}
+    exact = ["RM_pred_ano_proba", "OOVD_pred_ano_proba"]
+    for label, field, train, test, other in _anomaly_model_frames():
+        builds = []
+
+        def get_model(key, build, kept={}):
+            if key not in kept:
+                builds.append(key)
+                kept[key] = build()
+            return kept[key]
+
+        key = anomaly.model_key(("t", label), True, None, train, "Count", None, params)
+        first = anomaly.run_anomaly_detection(train, test, field, detector_params=params,
+                                              get_model=get_model, key=key)
+        second = anomaly.run_anomaly_detection(train, other, field, detector_params=params,
+                                               get_model=get_model, key=key)
+        check.eq(f"one fit for two test frames ({label})", len(builds), 1)
+        for name, frame in (("first", test), ("second", other)):
+            fresh = anomaly.run_anomaly_detection(train, frame, field, detector_params=params)
+            kept = first if name == "first" else second
+            check.ok(f"RarityDetector and OOVDetector score the {name} test frame as a "
+                     f"fresh fit does ({label})", kept.select(exact).equals(fresh.select(exact)))
+        # The random detectors: the kept model must score as the AnomalyDetector
+        # it came from would, on the test frame's own matrix.
+        fitted = get_model(key, None)
+        sad = AnomalyDetector(item_list_col=field, print_scores=False, auc_roc=True)
+        sad.train_df, sad.test_df = train, other
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            sad.prepare_train_test_data(vectorizer_class=log_root.create_vectorizer("Count"))
+            same = True
+            for name, column in (("KMeans", "kmeans_pred_ano_proba"),
+                                 ("IsolationForest", "IF_pred_ano_proba")):
+                sad.model, sad.filter_anos = fitted["models"][name]
+                same &= numpy.array_equal(sad.predict()["pred_ano_proba"].to_numpy(),
+                                          second[column].to_numpy())
+        check.ok(f"KMeans and IsolationForest score as the model they keep ({label})", same)
+        check.ok(f"a kept fit holds no AnomalyDetector and no data ({label})",
+                 b"AnomalyDetector" not in pickle.dumps(fitted)
+                 and len(pickle.dumps(fitted)) < 2_000_000)
+
+    root = os.path.join(workdir, "anomaly-models-root")
+    steps = ["start job", "read config", "connect db", "load data", "process batch",
+             "write output", "close db", "stop job"]
+    cleans = [f"clean_{index}" for index in range(4)]
+    for index, folder_name in enumerate(cleans + ["mys_0", "mys_1"]):
+        for name in ("a.log", "b.log"):
+            lines = list(steps) * (3 + index % 3)
+            if folder_name.startswith("mys"):
+                lines.insert(5, f"ERROR disk failure on node {index}")
+            folder = os.path.join(root, folder_name)
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, name), "w") as handle:
+                handle.writelines(f"2024-01-01 10:00:{i:02d} INFO {line} id={index * 100 + i}\n"
+                                  for i, line in enumerate(lines))
+    # The caller's duels: all clean folders against the targets, each clean folder
+    # left out and scored with them, and each pair left out and scored.
+    calls = [(cleans, ["mys_0", "mys_1"])]
+    calls += [([c for c in cleans if c != out], ["mys_0", "mys_1", out]) for out in cleans]
+    calls += [([c for c in cleans if c not in pair], list(pair))
+              for pair in itertools.combinations(cleans, 2)]
+
+    previous, real_fit = server.STORE, anomaly._fit
+    fits = []
+
+    def counted_fit(*args, **kwargs):
+        fits.append(1)
+        return real_fit(*args, **kwargs)
+
+    anomaly._fit = counted_fit
+    server.STORE = SessionStore(cache_dir=os.path.join(workdir, "anomaly-models-cache"),
+                                output_root=os.path.join(workdir, "anomaly-models-output"))
+    try:
+        server.open_log_root(path=root, session_id="models")
+        session = server.STORE.get("models")
+        kept_tables = []
+        for baseline, targets in calls:
+            reply = server.anomaly_line_content("models", targets, baseline_folders=baseline,
+                                                plot=False)
+            kept_tables.append([session.get_result(entry["result_id"])[1]
+                                for entry in reply["files"]])
+        # 1 set of four + 4 sets of three + 6 sets of two, per file.
+        check.eq("one fit per training set and file over the caller's calls", len(fits),
+                 (1 + 4 + 6) * 2)
+        check.eq("...each kept once", len(session.anomaly_models), (1 + 4 + 6) * 2)
+
+        # Nothing kept, the clean ranges included, which would skip the leave-one-out fits.
+        session.cached_anomaly_model = lambda key, build: build()
+        session.cached_clean_range = lambda key, build: build()
+        fits.clear()
+        same = True
+        for (baseline, targets), kept in zip(calls, kept_tables):
+            reply = server.anomaly_line_content("models", targets, baseline_folders=baseline,
+                                                plot=False)
+            fresh = [session.get_result(entry["result_id"])[1] for entry in reply["files"]]
+            same &= len(fresh) == len(kept) and all(
+                _scores(a, exact).equals(_scores(b, exact)) for a, b in zip(kept, fresh))
+        del session.cached_anomaly_model, session.cached_clean_range
+        check.ok("...and RarityDetector and OOVDetector score every line as without them",
+                 same)
+        check.eq("without them the same calls fit", len(fits), (5 + 4 * 4 + 6) * 2)
+
+        fits.clear()
+        baseline, targets = calls[1]
+        for change in ({"vectorizer": "Tfidf"}, {"detectors": ["RarityDetector", "OOVDetector"]},
+                       {"detector_params": {"KMeans": {"n_clusters": 3}}},
+                       {"content_format": "3grams"}, {"mask": False}):
+            before = len(fits)
+            server.anomaly_line_content("models", targets, baseline_folders=baseline,
+                                        target_files=["a.log"], threshold=False, plot=False,
+                                        **change)
+            check.eq(f"another {next(iter(change))} fits again", len(fits) - before, 1)
+        before = len(fits)
+        server.anomaly_file_content("models", targets, baseline_folders=baseline,
+                                    target_files=["a.log"], threshold=False)
+        check.eq("anomaly_file_content does not reuse anomaly_line_content's models",
+                 len(fits) - before, 1)
+        before = len(fits)
+        server.anomaly_file_content("models", targets[:1], baseline_folders=baseline,
+                                    target_files=["a.log"], threshold=False)
+        check.eq("...but reuses its own", len(fits) - before, 0)
+
+        limit = session_module.MAX_ANOMALY_MODELS
+        session_module.MAX_ANOMALY_MODELS = 3
+        try:
+            server.anomaly_line_content("models", targets, baseline_folders=baseline,
+                                        vectorizer="Tfidf", plot=False)
+            check.ok("the oldest kept models go past the limit",
+                     len(session.anomaly_models) <= 3)
+        finally:
+            session_module.MAX_ANOMALY_MODELS = limit
+        server.remask_log_root("models", "myllari_extended")
+        check.eq("a remask drops the kept models",
+                 len(server.STORE.get("models").anomaly_models), 0)
+        server.anomaly_line_content("models", targets, baseline_folders=baseline, plot=False)
+        server.set_folder_names("models", {"clean_1": "clean_2", "clean_2": "clean_1"},
+                                keep_original_folder_name=False)
+        check.eq("a rename drops them too", len(server.STORE.get("models").anomaly_models), 0)
+    finally:
+        server.STORE = previous
+        anomaly._fit = real_fit
+
+
 # --------------------------------------------------------------------------- #
 # Stage 14 -- BGL: the real single-file case, opt-in
 # --------------------------------------------------------------------------- #
@@ -2497,13 +2674,13 @@ def stage_bgl(check, datasets_folder, workdir):
 # --------------------------------------------------------------------------- #
 
 STAGES = ("data", "hadoop", "hdfs", "split", "detect", "crash", "multi_root", "threshold",
-          "word_counts", "line_tools", "bgl")
+          "word_counts", "line_tools", "anomaly_models", "bgl")
 
 #: What runs when no --only is given. 'bgl' is out because it needs the 743 MB
 #: loghub download and writes a second copy of it; everything else here runs on
 #: data this suite builds for itself.
 DEFAULT_STAGES = ("data", "hadoop", "hdfs", "split", "detect", "crash", "multi_root",
-                  "threshold", "word_counts", "line_tools")
+                  "threshold", "word_counts", "line_tools", "anomaly_models")
 
 
 def main():
@@ -2581,6 +2758,8 @@ def main():
             run_stage(check, stage_word_counts, check, workdir)
         if "line_tools" in stages:
             run_stage(check, stage_line_tools, check, workdir)
+        if "anomaly_models" in stages:
+            run_stage(check, stage_anomaly_models, check, workdir)
         if "bgl" in stages:
             run_stage(check, stage_bgl, check, datasets_folder, workdir)
     finally:

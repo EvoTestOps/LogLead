@@ -1842,20 +1842,21 @@ _ANOMALY_CLEAN_SAMPLE_NOTE = (
 
 def _anomaly_clean_range(session, field, key, target_names, baseline_folders,
                          baseline_names, detectors, vectorizer, detector_params, scored,
-                         file_name=None, lines=False):
+                         file_name=None, lines=False, get_model=None):
     """clean_range for one anomaly fit, reusing the scores the call already has."""
     present = None if file_name is None else anomaly.folders_with_file(session.df, file_name)
     clean_names = anomaly.clean_folders(baseline_names, target_names, present)
     known = anomaly.known_scores(session.df, baseline_folders, clean_names, scored, present)
     clean = anomaly.clean_range(
         session.df, field, clean_names, file_name, lines, detectors, vectorizer,
-        detector_params, known, session.cached_clean_range, key,
+        detector_params, known, session.cached_clean_range, key, get_model,
     )
     return clean, clean_names
 
 
 def _anomaly_scored_clean_range(session, results, target_folder, baseline_folders, mask,
-                                content_format, detectors, vectorizer, detector_params):
+                                content_format, detectors, vectorizer, detector_params,
+                                get_model=None):
     """Add above_clean_max and <detector>_threshold_score to a folder- or file-level
     anomaly result. Returns (results, clean_range records, notes)."""
     session.df, field = log_root.prepare_content(session.df, mask, content_format)
@@ -1882,7 +1883,8 @@ def _anomaly_scored_clean_range(session, results, target_folder, baseline_folder
                   rows.partition_by("target_folder", as_dict=True).items()}
         clean, clean_names = _anomaly_clean_range(
             session, field, key, target_names, baseline_folders, baseline_names,
-            detectors, vectorizer, detector_params, scored, file_name=file_name)
+            detectors, vectorizer, detector_params, scored, file_name=file_name,
+            get_model=get_model)
         if clean is None:
             frames.append(rows)
             continue
@@ -2087,6 +2089,10 @@ def anomaly_file_content(
     folders that share file names -- if each log folder holds one uniquely-named
     file, use anomaly_folder_content instead.
 
+    Models fitted on the same baseline folders are kept in the session and reused
+    by later calls. IsolationForest and KMeans are random, so a reused model gives
+    the scores it gave before, which can differ a little from a fresh fit's.
+
     Args:
         session_id: Handle from open_log_root.
         target_folder: Log folders to score -- a name, "ALL", an int N, or "Prefix*".
@@ -2118,14 +2124,14 @@ def anomaly_file_content(
     session.ensure_content(mask, content_format)
     results, session.df = anomaly.anomaly_file_content(
         session.df, target_folder, baseline_folders, target_files, detectors, mask,
-        content_format, vectorizer, detector_params,
+        content_format, vectorizer, detector_params, session.cached_anomaly_model,
     )
     session.flush()
     clean, clean_notes = None, []
     if threshold and results.height:
         results, clean, clean_notes = _anomaly_scored_clean_range(
             session, results, target_folder, baseline_folders, mask, content_format,
-            detectors, vectorizer, detector_params)
+            detectors, vectorizer, detector_params, session.cached_anomaly_model)
     artifact = _write(
         session, results, "ano", 3, target_folder="Many", baseline_folder="Many", mask=mask,
         content_format=content_format, vectorizer=vectorizer,
@@ -2217,7 +2223,7 @@ def _line_score_files(session, per_file, analysis, short, score_columns, title, 
 
 
 def _line_clean_range(session, per_file, target_folder, baseline_folders, mask,
-                      content_format, detectors, vectorizer, detector_params):
+                      content_format, detectors, vectorizer, detector_params, get_model):
     """Add above_clean_max to every scored line, one clean range per file name.
     Returns (per_file, clean_range records by file name, notes)."""
     session.df, field = log_root.prepare_content(session.df, mask, content_format)
@@ -2229,7 +2235,7 @@ def _line_clean_range(session, per_file, target_folder, baseline_folders, mask,
         clean, clean_names = _anomaly_clean_range(
             session, field, (mask, content_format), target_names, baseline_folders,
             baseline_names, detectors, vectorizer, detector_params, scored,
-            file_name=file_name, lines=True)
+            file_name=file_name, lines=True, get_model=get_model)
         if clean is not None:
             ranges[file_name] = clean
             all_clean_names.update(clean_names)
@@ -2275,6 +2281,10 @@ def anomaly_line_content(
     This function scores each line as a bag of words and so cannot see a familiar 
     line in an unfamiliar place: a step skipped, repeated, or out of sequence. To
     score each line based on its order, use sequence_line_event_prediction instead.
+
+    Models fitted on the same baseline folders are kept in the session and reused
+    by later calls. IsolationForest and KMeans are random, so a reused model gives
+    the scores it gave before, which can differ a little from a fresh fit's.
     
     Args:
         session_id: Handle from open_log_root.
@@ -2314,14 +2324,14 @@ def anomaly_line_content(
     session.ensure_content(mask, content_format)
     per_file, session.df = anomaly.anomaly_line_content(
         session.df, target_folder, baseline_folders, target_files, detectors, mask,
-        content_format, vectorizer, detector_params,
+        content_format, vectorizer, detector_params, session.cached_anomaly_model,
     )
     session.flush()
     clean_by_file, clean_notes = {}, []
     if threshold and per_file:
         per_file, clean_by_file, clean_notes = _line_clean_range(
             session, per_file, target_folder, baseline_folders, mask, content_format,
-            detectors, vectorizer, detector_params)
+            detectors, vectorizer, detector_params, session.cached_anomaly_model)
 
     files = _line_score_files(
         session, per_file, "anomaly_line_content", "ano", scoring.ANOMALY_COLUMNS,

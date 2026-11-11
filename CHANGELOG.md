@@ -33,6 +33,14 @@ bump means something that worked before needs changing.
   times faster when one target folder is compared against many baseline folders, with identical
   results. The MCP server keeps each folder's and file's word counts between calls and drops them
   on remask, on a content-format change and on `set_folder_names`.
+- The MCP server keeps the models `anomaly_line_content` and `anomaly_file_content` fit, the
+  clean ranges' leave-one-out fits included, and reuses them when a later call trains on the same
+  baseline folders and file. A caller that checks targets against overlapping baselines fits
+  each set once: LogVoter's duels over 5 clean folders take 26 fits per file instead of 71, and
+  43 % less time. IsolationForest and KMeans are random, so a reused model gives the scores it
+  gave before, which can differ a little from a fresh fit's. The session keeps at most 1,000
+  sets, about 0.5 MB each, and drops them on remask, on a content-format change and on
+  `set_folder_names`.
 
 ### Fixed
 
