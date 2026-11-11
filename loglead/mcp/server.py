@@ -2159,12 +2159,13 @@ def _folder_summary(per_file, columns):
 
 
 def _line_score_files(session, per_file, analysis, short, score_columns, title, sort_by,
-                      max_rows, **name_parts):
+                      max_rows, plot=True, **name_parts):
     """One result entry per scored file of a line-level tool: table, plot, and top lines.
 
     :param per_file: ``(target_folder, file_name, scored_df)`` triples.
     :param short: file-name prefix of the written table; the plot gets ``<short>_plot``.
     :param title: plot title, completed with the log folder and file.
+    :param plot: False writes no plot; the entry's ``plot`` is then None.
     :param name_parts: forwarded to :func:`export.build_file_name`.
     """
     files = []
@@ -2174,15 +2175,18 @@ def _line_score_files(session, per_file, analysis, short, score_columns, title, 
             session, scored, short, 4, target_folder=folder_name, baseline_folder="Many",
             file=file_name, **name_parts,
         )
-        stem = export.build_file_name(
-            analysis=f"{short}_plot", level=4, target_folder=folder_name,
-            baseline_folder="Many", file=file_name, **name_parts,
-        )
-        plot = export.write_figure(
-            visualize.plot_line_scores(
-                scored, f"{title}<br>Target log folder: {folder_name}<br>Target file: {file_name}"),
-            str(session.output_dir), stem,
-        )
+        plot_path = None
+        if plot:
+            stem = export.build_file_name(
+                analysis=f"{short}_plot", level=4, target_folder=folder_name,
+                baseline_folder="Many", file=file_name, **name_parts,
+            )
+            plot_path = export.write_figure(
+                visualize.plot_line_scores(
+                    scored,
+                    f"{title}<br>Target log folder: {folder_name}<br>Target file: {file_name}"),
+                str(session.output_dir), stem,
+            )
         ranked, sorted_by = formatting.sort_for_preview(scored, sort_by)
         top_lines = formatting.rows_to_records(ranked, max_rows)
         # These tools build their own per-file entries rather than going through
@@ -2206,7 +2210,7 @@ def _line_score_files(session, per_file, analysis, short, score_columns, title, 
             "result_id": result_id,
             "top_lines": top_lines,
             "artifact": artifact,
-            "plot": plot,
+            "plot": plot_path,
             "notes": entry_notes,
         })
     return files
@@ -2259,6 +2263,7 @@ def anomaly_line_content(
     threshold: bool = True,
     max_rows: int = 20,
     sort_by: str = "rank_sum",
+    plot: bool = True,
 ) -> dict:
     """Train anomaly detection models on baseline_folders' log text, per line,
     then score every line of a target file, returning the worst with their text.
@@ -2276,8 +2281,8 @@ def anomaly_line_content(
         target_folder: Log folders to score -- a name, "ALL", an int N, or "Prefix*".
         baseline_folders: The training baseline -- "ALL", a list, an int N, or
             "Prefix*". Pass known-clean runs here when you have them.
-        target_files: Which files to score. Narrow this -- one plot and one
-            table are produced per file.
+        target_files: Which files to score. Narrow this -- one table, and with
+            plot one plot, is produced per file.
         detectors: Leave unset so all four run -- rank_sum is only trustworthy
             when it combines all of them. Narrowing this weakens the ranking.
         mask: Use masked text for scoring; the returned text is always raw.
@@ -2301,6 +2306,9 @@ def anomaly_line_content(
             worst lines. "moving_avg_100_RM_pred_ano_proba" and its siblings are
             the exception worth reaching for: they find suspicious *regions*
             rather than single lines.
+        plot: Write an interactive HTML plot of the line scores per file. Leave True
+            when you will look at the plots; set False when you only need the
+            numbers, since the plots take much of the call's time.
     """
     session = STORE.get(session_id)
     session.ensure_content(mask, content_format)
@@ -2318,7 +2326,7 @@ def anomaly_line_content(
     files = _line_score_files(
         session, per_file, "anomaly_line_content", "ano", scoring.ANOMALY_COLUMNS,
         f"Anomaly scores - mask:{mask}, {content_format}, {vectorizer}",
-        [sort_by, "rank_sum"], max_rows, mask=mask, content_format=content_format,
+        [sort_by, "rank_sum"], max_rows, plot, mask=mask, content_format=content_format,
         vectorizer=vectorizer,
     )
 
@@ -2336,7 +2344,7 @@ def anomaly_line_content(
         "params": {"target_folder": target_folder, "baseline_folders": baseline_folders,
                    "target_files": target_files, "detectors": detectors, "mask": mask,
                    "content_format": content_format, "vectorizer": vectorizer,
-                   "detector_params": detector_params, "threshold": threshold},
+                   "detector_params": detector_params, "threshold": threshold, "plot": plot},
         "n_files": len(files),
         "files": files,
         **({"folder_summary": _folder_summary(files, pct_columns)} if pct_columns else {}),
@@ -2388,6 +2396,7 @@ def sequence_line_event_prediction(
     window: int = 10,
     max_rows: int = 20,
     sort_by: str = "rank_sum",
+    plot: bool = True,
 ) -> dict:
     """Learn the order of events, then
     score every line of the target file by how expected it is after the lines
@@ -2397,8 +2406,8 @@ def sequence_line_event_prediction(
         session_id: Handle from open_log_root.
         target_folder: Log folders to score -- a name, "ALL", an int N, or "Prefix*".
         baseline_folders: The training baseline.
-        target_files: Which files to score. Narrow this -- one plot and one
-            table are produced per file.
+        target_files: Which files to score. Narrow this -- one table, and with
+            plot one plot, is produced per file.
         detectors: "NEP" (next event prediction, n-gram) and "LAP" (lookahead
             pairs). Leave unset so both run -- rank_sum combines them.
         mask: Use masked text for events; the returned text is always raw.
@@ -2412,6 +2421,9 @@ def sequence_line_event_prediction(
         max_rows: Top-scoring lines returned per file.
         sort_by: Score column to rank lines by. "moving_avg_100_NEP_pred_ano_proba"
             finds sustained regions of unexpected order rather than single lines.
+        plot: Write an interactive HTML plot of the line scores per file. Leave True
+            when you will look at the plots; set False when you only need the
+            numbers, since the plots take much of the call's time.
 
     Each file also gets mean_<score column> per detector that ran: a high line
     can be one unexpected line, the mean tells how much of the file is out of
@@ -2422,14 +2434,14 @@ def sequence_line_event_prediction(
     session.ensure_content(mask, content_format)
     per_file, session.df = sequence.sequence_line_event_prediction(
         session.df, target_folder, baseline_folders, target_files, detectors, mask,
-        content_format, ngrams, window,
+        content_format, ngrams, window, session.cached_sequence_model,
     )
     session.flush()
 
     files = _line_score_files(
         session, per_file, "sequence_line_event_prediction", "seq", sequence.SEQUENCE_COLUMNS,
         f"Sequence scores - mask:{mask}, {content_format}, ngrams:{ngrams}, window:{window}",
-        [sort_by, "rank_sum", *sequence.SEQUENCE_COLUMNS], max_rows, mask=mask,
+        [sort_by, "rank_sum", *sequence.SEQUENCE_COLUMNS], max_rows, plot, mask=mask,
         content_format=content_format,
     )
     for entry, (_, _, scored) in zip(files, per_file):
@@ -2443,7 +2455,8 @@ def sequence_line_event_prediction(
         "level": 4,
         "params": {"target_folder": target_folder, "baseline_folders": baseline_folders,
                    "target_files": target_files, "detectors": detectors, "mask": mask,
-                   "content_format": content_format, "ngrams": ngrams, "window": window},
+                   "content_format": content_format, "ngrams": ngrams, "window": window,
+                   "plot": plot},
         "n_files": len(files),
         "files": files,
         "folder_summary": _folder_summary(

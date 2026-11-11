@@ -76,9 +76,32 @@ def _lap_scores(model, events):
     }, schema={"LAP_pred_ano_proba": pl.Float64, "lap_unseen": pl.Int64})
 
 
+def _baseline_model(baseline_lines, field, text_field, detectors, ngrams, window):
+    """The trained detectors of one file name over the baseline log folders, and for next
+    event prediction a baseline line of each event (nep_expected). None when no baseline
+    folder has the file."""
+    if baseline_lines.height == 0:
+        return None
+    # One training sequence per physical file, lines kept in file order.
+    train = [_events(part, field) for part in
+             baseline_lines.partition_by("orig_file_name", maintain_order=True)]
+    models, examples = {}, None
+    if "NEP" in detectors:
+        models["NEP"] = NextEventPredictionNgram(ngrams=ngrams)
+        models["NEP"].create_ngram_model(train)
+        examples = (baseline_lines.group_by(field, maintain_order=True)
+                    .agg(pl.col(text_field).first().alias("nep_expected"))
+                    .rename({field: "nep_predict"}))
+    if "LAP" in detectors:
+        models["LAP"] = LookaheadPairs(window=window)
+        models["LAP"].create_model(train)
+    return {"models": models, "examples": examples, "n_train": len(train),
+            "n_lines": baseline_lines.height}
+
+
 def sequence_line_event_prediction(
     df, target_folder, baseline_folders="ALL", target_files="ALL", detectors=None, mask=True,
-    content_format="Parse-Drain", ngrams=5, window=10,
+    content_format="Parse-Drain", ngrams=5, window=10, get_model=None,
 ):
     """Score every line of a target file by how expected it is after the lines before it.
 
@@ -87,6 +110,12 @@ def sequence_line_event_prediction(
     :param ngrams: n-gram length for next event prediction: the previous ``ngrams - 1`` events
         predict the next.
     :param window: how many earlier lines each line is paired with for lookahead pairs.
+    :param get_model: optional ``get_model(key, build)`` that keeps a file's trained
+        detectors between calls, so scoring target after target against the same
+        baseline log folders trains them once. ``key`` names the baseline log folders,
+        the file and the settings, and assumes the log root's text does not change
+        under it. ``None`` trains on every call. The detectors only read their counts
+        when scoring, so sharing them is safe.
     :returns: ``(per_file, df)`` where ``per_file`` is a list of
         ``(target_folder, file_name, scored_df)``. Each ``scored_df`` carries
         ``line_number``, the original columns, one score column per detector,
@@ -115,26 +144,32 @@ def sequence_line_event_prediction(
     for folder_name in target_folder_names:
         target_df, baseline_folder_names = log_root.prepare_folders(df, folder_name, baseline_folders)
         file_names = log_root.prepare_files(target_df, target_files)
-        other_folders_df = df.filter(pl.col("folder").is_in(baseline_folder_names))
+        other_folders_df = None
 
         for file_name in file_names:
             target_lines = target_df.filter(pl.col("file_name") == file_name)
-            baseline_lines = other_folders_df.filter(pl.col("file_name") == file_name)
-            if baseline_lines.height == 0 or target_lines.height == 0:
+            if target_lines.height == 0:
                 continue
 
-            # One training sequence per physical file, lines kept in file order.
-            train = [_events(part, field) for part in
-                     baseline_lines.partition_by("orig_file_name", maintain_order=True)]
+            def build(file_name=file_name):
+                nonlocal other_folders_df
+                if other_folders_df is None:
+                    other_folders_df = df.filter(pl.col("folder").is_in(baseline_folder_names))
+                return _baseline_model(other_folders_df.filter(pl.col("file_name") == file_name),
+                                       field, text_field, detectors, ngrams, window)
+
+            key = ("sequence", tuple(sorted(baseline_folder_names)), file_name, mask,
+                   content_format, tuple(detectors), ngrams, window)
+            baseline = build() if get_model is None else get_model(key, build)
+            if baseline is None:
+                continue
             scorers = []
             if "NEP" in detectors:
-                nep = NextEventPredictionNgram(ngrams=ngrams)
-                nep.create_ngram_model(train)
-                scorers.append(lambda events, model=nep: _nep_scores(model, events))
+                scorers.append(lambda events, model=baseline["models"]["NEP"]:
+                               _nep_scores(model, events))
             if "LAP" in detectors:
-                lap = LookaheadPairs(window=window)
-                lap.create_model(train)
-                scorers.append(lambda events, model=lap: _lap_scores(model, events))
+                scorers.append(lambda events, model=baseline["models"]["LAP"]:
+                               _lap_scores(model, events))
 
             parts = []
             for part in target_lines.partition_by("orig_file_name", maintain_order=True):
@@ -143,10 +178,8 @@ def sequence_line_event_prediction(
                                        how="horizontal"))
             scored = pl.concat(parts)
             if "NEP" in detectors:
-                examples = (baseline_lines.group_by(field, maintain_order=True)
-                            .agg(pl.col(text_field).first().alias("nep_expected"))
-                            .rename({field: "nep_predict"}))
-                scored = scored.join(examples, on="nep_predict", how="left", maintain_order="left")
+                scored = scored.join(baseline["examples"], on="nep_predict", how="left",
+                                     maintain_order="left")
 
             score_cols = [DETECTORS[name] for name in detectors]
             score_only = scored.select(score_cols)
@@ -155,6 +188,6 @@ def sequence_line_event_prediction(
             scored = scored.with_row_index("line_number")
             per_file.append((folder_name, file_name, scored))
             logger.debug("sequence_line_event_prediction: %s/%s, %d lines against %d baseline "
-                         "file(s)", folder_name, file_name, scored.height, len(train))
+                         "file(s)", folder_name, file_name, scored.height, baseline["n_train"])
 
     return per_file, df

@@ -77,11 +77,16 @@ def write_table(df, output_dir, file_stem, table_format="csv"):
 
 
 def write_figure(fig, output_dir, file_stem):
-    """Write a plotly figure as a standalone interactive HTML page.
+    """Write a plotly figure as an interactive HTML page.
+
+    The page loads plotly.min.js from ``output_dir``, which plotly writes there
+    once, instead of embedding its 4.8 MB in every page: a call that plots a
+    hundred files otherwise spent most of its writing on copies of it. The page
+    still opens offline, but only next to that file.
 
     :returns: absolute path written.
     """
     os.makedirs(output_dir, exist_ok=True)
     path = os.path.join(output_dir, f"{file_stem}.html")
-    fig.write_html(path)
+    fig.write_html(path, include_plotlyjs="directory")
     return os.path.abspath(path)

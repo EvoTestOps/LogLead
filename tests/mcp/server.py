@@ -8,7 +8,7 @@ the exit code is non-zero if anything failed.
 Run it with::
 
     uv run tests/mcp/server.py                     # everything
-    uv run tests/mcp/server.py --only hadoop       # one stage: data, hadoop, hdfs, split, detect, crash, multi_root, threshold, word_counts
+    uv run tests/mcp/server.py --only hadoop       # one stage: data, hadoop, hdfs, split, detect, crash, multi_root, threshold, word_counts, line_tools
     uv run tests/mcp/server.py --regenerate        # rebuild the log roots first
     uv run tests/mcp/server.py --keep-artifacts    # keep the tables and plots written
 
@@ -64,7 +64,8 @@ import numpy  # noqa: E402
 import polars as pl  # noqa: E402
 import make_test_data  # noqa: E402  (sits next to this file)
 from loglead import loaders  # noqa: E402
-from loglead.delta import anomaly, distance, log_root, sequence, split, visualize, vocabulary  # noqa: E402
+from loglead.delta import (anomaly, distance, log_root, scoring, sequence, split,  # noqa: E402
+                           visualize, vocabulary)
 
 try:  # the MCP server is an optional extra, and its absence is not a test failure
     from loglead.mcp import server  # noqa: E402
@@ -2223,6 +2224,197 @@ def stage_word_counts(check, workdir):
 
 
 # --------------------------------------------------------------------------- #
+# Stage 20 -- line-level tools: combined scores, plot=False, kept sequence models
+# --------------------------------------------------------------------------- #
+
+def _old_add_combined_scores(data, columns):
+    """add_combined_scores as it was before it worked on columns: through Python dicts."""
+    from scipy.stats import rankdata, zscore
+    is_frame = isinstance(data, pl.DataFrame)
+    rows = data.to_dicts() if is_frame else data
+    present = [col for col in columns if rows and col in rows[0]]
+    if not rows or not present:
+        return data
+    matrix = numpy.array([[numpy.nan if row.get(col) is None else row[col] for col in present]
+                          for row in rows], dtype=float)
+    if len(rows) < 2:
+        zscore_sum, rank_sum = numpy.zeros(len(rows)), numpy.full(len(rows), float(len(present)))
+    else:
+        zscore_sum = numpy.apply_along_axis(lambda col: zscore(col, nan_policy="omit"),
+                                            axis=0, arr=matrix).sum(axis=1)
+        rank_sum = numpy.apply_along_axis(lambda col: rankdata(col, nan_policy="omit"),
+                                          axis=0, arr=matrix).sum(axis=1)
+    for idx, row in enumerate(rows):
+        row["zscore_sum"] = float(zscore_sum[idx])
+        row["rank_sum"] = float(rank_sum[idx])
+    return pl.DataFrame(rows) if is_frame else rows
+
+
+def _combined_score_frames():
+    """(label, frame, columns): the shapes add_combined_scores meets."""
+    rng = numpy.random.default_rng(make_test_data.SEED)
+    columns = list(scoring.ANOMALY_COLUMNS)
+    cases = []
+    for n in (1, 2, 1000):
+        frame = pl.DataFrame({"m_message": [f"line {i}" for i in range(n)],
+                              **{col: rng.random(n) for col in columns}})
+        cases.append((f"{n} rows, four detectors", frame, columns))
+        cases.append((f"{n} rows, two detectors", frame, columns[1:3]))
+        cases.append((f"{n} rows, a detector missing", frame.drop(columns[0]), columns))
+        if n > 1:
+            gaps = frame.with_columns(
+                pl.when(pl.int_range(pl.len()) % 7 == 0).then(None)
+                .otherwise(pl.col(columns[0])).alias(columns[0]),
+                pl.when(pl.int_range(pl.len()) % 5 == 1).then(float("nan"))
+                .otherwise(pl.col(columns[1])).alias(columns[1]))
+            cases.append((f"{n} rows, nulls and NaN", gaps, columns))
+            cases.append((f"{n} rows, ties", frame.with_columns(
+                (pl.col(columns[2]) * 4).round(0).alias(columns[2])), columns))
+            cases.append((f"{n} rows, a constant detector", frame.with_columns(
+                pl.lit(0.25).alias(columns[3])), columns))
+            cases.append((f"{n} rows, int and bool detectors", frame.with_columns(
+                (pl.col(columns[0]) * 10).cast(pl.Int64).alias(columns[0]),
+                (pl.col(columns[1]) > 0.5).alias(columns[1])), columns))
+    return cases
+
+
+def _line_reply(reply):
+    """A line-level reply without what differs between two calls on its own: the plot
+    path, the timing, the table's file name (it carries the second it was written),
+    and the result ids, which the notes quote."""
+    return {**{key: value for key, value in reply.items()
+               if key not in ("files", "params", "elapsed_seconds")},
+            "files": [{key: value for key, value in entry.items()
+                       if key not in ("plot", "artifact", "result_id", "notes")}
+                      for entry in reply["files"]]}
+
+
+def stage_line_tools(check, workdir):
+    """add_combined_scores equals its old dict-based version; plot=False changes nothing
+    but the plot; sequence_line_event_prediction keeps a file's trained detectors and
+    drops them when the text or the folder names change."""
+    check.section("20. line-level tools (synthetic)")
+
+    for label, frame, columns in _combined_score_frames():
+        new = scoring.add_combined_scores(frame, columns)
+        old = _old_add_combined_scores(frame, columns)
+        same = all(numpy.allclose(new[col].to_numpy(), old[col].to_numpy(), rtol=1e-12,
+                                  atol=1e-12, equal_nan=True) for col in ("zscore_sum", "rank_sum"))
+        check.ok(f"add_combined_scores equals the old version ({label})", same)
+        check.ok(f"...and leaves the other columns and their types as they were ({label})",
+                 new.drop("zscore_sum", "rank_sum").equals(frame)
+                 and new.schema == {**frame.schema, "zscore_sum": pl.Float64,
+                                    "rank_sum": pl.Float64})
+    rows = [{"cosine": 0.1 * i, "jaccard": None if i == 2 else 0.5 + i % 3} for i in range(5)]
+    new_rows = scoring.add_combined_scores([dict(row) for row in rows])
+    old_rows = _old_add_combined_scores([dict(row) for row in rows], scoring.DISTANCE_COLUMNS)
+    check.ok("the list path is as it was",
+             all(numpy.allclose([row[col] for row in new_rows], [row[col] for row in old_rows],
+                                equal_nan=True) for col in ("zscore_sum", "rank_sum"))
+             and [row["cosine"] for row in new_rows] == [row["cosine"] for row in old_rows])
+    check.ok("empty data comes back as it is",
+             scoring.add_combined_scores(pl.DataFrame({"m_message": []})).width == 1)
+    late = pl.DataFrame({col: [None] * 150 + [0.1, 0.2] for col in scoring.ANOMALY_COLUMNS},
+                        schema={col: pl.Float64 for col in scoring.ANOMALY_COLUMNS})
+    check.ok("a detector null on its first 150 lines no longer fails (the dicts did)",
+             scoring.add_combined_scores(late)["rank_sum"].len() == 152)
+
+    root = os.path.join(workdir, "line-tools-root")
+    steps = ["start job", "read config", "connect db", "load data", "process batch",
+             "write output", "close db", "stop job"]
+    for index in range(8):
+        for name in ("a.log", "b.log"):
+            lines = list(steps) * (2 + index % 3)
+            if index == 7:
+                lines[3], lines[5] = lines[5], lines[3]
+                lines.insert(9, "ERROR disk failure on node 7")
+            folder = os.path.join(root, f"run_{index}")
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, name), "w") as handle:
+                handle.writelines(f"2024-01-01 10:00:{i:02d} INFO {line} id={index * 100 + i}\n"
+                                  for i, line in enumerate(lines))
+    baselines = [f"run_{index}" for index in range(6)]
+
+    previous = server.STORE
+    server.STORE = SessionStore(cache_dir=os.path.join(workdir, "line-tools-cache"),
+                                output_root=os.path.join(workdir, "line-tools-output"))
+    try:
+        server.open_log_root(path=root, session_id="lines")
+        output_dir = str(server.STORE.get("lines").output_dir)
+
+        def html_files():
+            return sorted(name for name in os.listdir(output_dir) if name.endswith(".html")) \
+                if os.path.isdir(output_dir) else []
+
+        for tool in ("anomaly_line_content", "sequence_line_event_prediction"):
+            call = getattr(server, tool)
+            before = html_files()
+            numpy.random.seed(make_test_data.SEED)
+            quiet = call("lines", ["run_6", "run_7"], baseline_folders=baselines, max_rows=5,
+                         plot=False)
+            check.ok(f"{tool} plot=False writes no plot", html_files() == before,
+                     str(set(html_files()) - set(before)))
+            check.ok(f"...and its entries have plot None",
+                     quiet["n_files"] == 4 and all(entry["plot"] is None
+                                                   for entry in quiet["files"]))
+            check.eq("...and the reply lists plot among the parameters",
+                     quiet["params"].get("plot"), False)
+            numpy.random.seed(make_test_data.SEED)
+            plotted = call("lines", ["run_6", "run_7"], baseline_folders=baselines, max_rows=5)
+            check.ok(f"{tool} still writes a plot per file by default",
+                     all(entry["plot"] and os.path.isfile(entry["plot"])
+                         for entry in plotted["files"]))
+            if tool == "sequence_line_event_prediction":
+                check.eq("...and the rest of the reply equals plot=False's",
+                         _line_reply(plotted), _line_reply(quiet))
+            else:
+                # Detector scores are not bit-reproducible, so only what does not
+                # rest on their exact values is compared.
+                shape = lambda reply: [(e["target_folder"], e["file_name"], e["n_lines"],
+                                        sorted(e)) for e in reply["files"]]
+                check.eq("...and the rest of the reply has the same files and fields",
+                         shape(plotted), shape(quiet))
+                check.eq("...and the same folder_summary targets",
+                         [row["target_folder"] for row in plotted.get("folder_summary", [])],
+                         [row["target_folder"] for row in quiet.get("folder_summary", [])])
+        page = open(plotted["files"][0]["plot"]).read()
+        check.ok("a plot loads plotly.min.js from beside it instead of embedding it",
+                 'src="plotly.min.js"' in page and len(page) < 1_000_000
+                 and os.path.isfile(os.path.join(output_dir, "plotly.min.js")))
+
+        session = server.STORE.get("lines")
+        session.sequence_models.clear()
+        first = server.sequence_line_event_prediction("lines", "run_6",
+                                                      baseline_folders=baselines, plot=False)
+        kept = len(session.sequence_models)
+        check.eq("one kept model per file name", kept, 2)
+        second = server.sequence_line_event_prediction("lines", "run_7",
+                                                       baseline_folders=baselines, plot=False)
+        check.eq("a second target against the same baseline reuses them",
+                 len(session.sequence_models), kept)
+        df, _ = session.ensure_content(True, "Parse-Drain")
+        fresh, _ = sequence.sequence_line_event_prediction(df, "run_7", baselines)
+        check.ok("...and scores as a fresh model does",
+                 [frame.equals(server.STORE.get("lines").get_result(entry["result_id"])[1]
+                               .drop("zscore_sum", "rank_sum"))
+                  for (_, _, frame), entry in zip(fresh, second["files"])] == [True, True])
+        check.ok("the target out of the baseline gets a model of its own",
+                 server.sequence_line_event_prediction("lines", "run_0", plot=False)["n_files"]
+                 == 2 and len(session.sequence_models) == kept + 2)
+        server.remask_log_root("lines", "myllari_extended")
+        check.eq("a remask drops the kept models",
+                 len(server.STORE.get("lines").sequence_models), 0)
+        server.sequence_line_event_prediction("lines", "run_6", baseline_folders=baselines,
+                                              plot=False)
+        server.set_folder_names("lines", {"run_1": "run_2", "run_2": "run_1"},
+                                keep_original_folder_name=False)
+        check.eq("a rename drops them too", len(server.STORE.get("lines").sequence_models), 0)
+        check.ok("the first call scored both files", first["n_files"] == 2)
+    finally:
+        server.STORE = previous
+
+
+# --------------------------------------------------------------------------- #
 # Stage 14 -- BGL: the real single-file case, opt-in
 # --------------------------------------------------------------------------- #
 
@@ -2305,13 +2497,13 @@ def stage_bgl(check, datasets_folder, workdir):
 # --------------------------------------------------------------------------- #
 
 STAGES = ("data", "hadoop", "hdfs", "split", "detect", "crash", "multi_root", "threshold",
-          "word_counts", "bgl")
+          "word_counts", "line_tools", "bgl")
 
 #: What runs when no --only is given. 'bgl' is out because it needs the 743 MB
 #: loghub download and writes a second copy of it; everything else here runs on
 #: data this suite builds for itself.
 DEFAULT_STAGES = ("data", "hadoop", "hdfs", "split", "detect", "crash", "multi_root",
-                  "threshold", "word_counts")
+                  "threshold", "word_counts", "line_tools")
 
 
 def main():
@@ -2387,6 +2579,8 @@ def main():
             run_stage(check, stage_threshold, check, workdir)
         if "word_counts" in stages:
             run_stage(check, stage_word_counts, check, workdir)
+        if "line_tools" in stages:
+            run_stage(check, stage_line_tools, check, workdir)
         if "bgl" in stages:
             run_stage(check, stage_bgl, check, datasets_folder, workdir)
     finally:

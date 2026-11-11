@@ -18,6 +18,8 @@ different numbers of measures, is meaningless.
 Ported from LogDelta's ``log_analysis_functions.py``.
 """
 
+import warnings
+
 import numpy as np
 import polars as pl
 from scipy.stats import rankdata, zscore
@@ -41,6 +43,19 @@ def _matrix(rows, columns):
     )
 
 
+def _combined(matrix, n_columns):
+    """(zscore_sum, rank_sum) over the columns of ``matrix``; NaN marks a missing value."""
+    if len(matrix) < 2:
+        return np.zeros(len(matrix)), np.full(len(matrix), float(n_columns))
+    zscore_sum = np.apply_along_axis(
+        lambda col: zscore(col, nan_policy="omit"), axis=0, arr=matrix
+    ).sum(axis=1)
+    rank_sum = np.apply_along_axis(
+        lambda col: rankdata(col, nan_policy="omit"), axis=0, arr=matrix
+    ).sum(axis=1)
+    return zscore_sum, rank_sum
+
+
 def add_combined_scores(data, columns=None):
     """Append ``zscore_sum`` and ``rank_sum`` over ``columns``.
 
@@ -52,42 +67,37 @@ def add_combined_scores(data, columns=None):
 
     Columns absent from the data are skipped, so running a subset of the
     detectors still produces a usable combined score. Returns ``data``
-    unchanged if fewer than two rows or no measure columns are present --
-    a z-score over one row is undefined.
+    unchanged if it is empty or has no measure columns. A single row gets
+    ``zscore_sum`` 0 and ``rank_sum`` the number of columns -- a z-score over
+    one row is undefined.
     """
-    is_frame = isinstance(data, pl.DataFrame)
-    if is_frame:
+    if isinstance(data, pl.DataFrame):
         columns = columns if columns is not None else ANOMALY_COLUMNS
-        rows = data.to_dicts()
-    elif isinstance(data, list):
-        columns = columns if columns is not None else DISTANCE_COLUMNS
-        rows = data
-    else:
+        present = [col for col in columns if col in data.columns]
+        if data.height == 0 or not present:
+            return data
+        # Column by column, not through to_dicts(): the round trip through Python
+        # dicts was nearly all the time on a frame of thousands of log lines.
+        matrix = np.column_stack([
+            data.get_column(col).cast(pl.Float64).fill_null(np.nan).to_numpy()
+            for col in present
+        ])
+        zscore_sum, rank_sum = _combined(matrix, len(present))
+        return data.with_columns(pl.Series("zscore_sum", zscore_sum, dtype=pl.Float64),
+                                 pl.Series("rank_sum", rank_sum, dtype=pl.Float64))
+    if not isinstance(data, list):
         raise ValueError(
             f"Unsupported datatype: {type(data)}. Supported: pl.DataFrame, list"
         )
-
-    present = [col for col in columns if rows and col in rows[0]]
-    if not rows or not present:
+    columns = columns if columns is not None else DISTANCE_COLUMNS
+    present = [col for col in columns if data and col in data[0]]
+    if not data or not present:
         return data
-
-    matrix = _matrix(rows, present)
-    if len(rows) < 2:
-        zscore_sum = np.zeros(len(rows))
-        rank_sum = np.full(len(rows), float(len(present)))
-    else:
-        zscore_sum = np.apply_along_axis(
-            lambda col: zscore(col, nan_policy="omit"), axis=0, arr=matrix
-        ).sum(axis=1)
-        rank_sum = np.apply_along_axis(
-            lambda col: rankdata(col, nan_policy="omit"), axis=0, arr=matrix
-        ).sum(axis=1)
-
-    for idx, row in enumerate(rows):
+    zscore_sum, rank_sum = _combined(_matrix(data, present), len(present))
+    for idx, row in enumerate(data):
         row["zscore_sum"] = float(zscore_sum[idx])
         row["rank_sum"] = float(rank_sum[idx])
-
-    return pl.DataFrame(rows) if is_frame else rows
+    return data
 
 
 def moving_averages(df, window_size):
@@ -120,9 +130,23 @@ def normalize_measure_columns(df, columns):
     range.
     """
     subset = df.select(columns)
-    filled = subset.with_columns(pl.all().fill_null(pl.all().median()))
-    measure_min = filled.min().to_numpy().min()
-    measure_max = filled.max().to_numpy().max()
+    if subset.height == 0:
+        return subset
+    values = subset.to_numpy().astype(float)
+    # The range in numpy, not in four polars queries: those were most of the time
+    # of a small plot, and a call plots hundreds of files. numpy reads a null as
+    # NaN, so it is used only when the columns have no NaN of their own: polars'
+    # median counts a NaN, numpy's nanmedian skips it.
+    if np.isnan(values).sum() == sum(subset.null_count().row(0)):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)  # all-null column: median NaN
+            medians = np.nanmedian(values, axis=0)
+        filled = np.where(np.isnan(values), medians, values)
+        measure_min, measure_max = filled.min(), filled.max()
+    else:
+        filled = subset.with_columns(pl.all().fill_null(pl.all().median()))
+        measure_min = filled.min().to_numpy().min()
+        measure_max = filled.max().to_numpy().max()
 
     if measure_max == measure_min or not np.isfinite([measure_min, measure_max]).all():
         return subset

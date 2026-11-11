@@ -69,6 +69,12 @@ MAX_CLEAN_RANGES = 16
 MAX_FOLDER_COUNTS = 10_000
 MAX_FOLDER_COUNT_WORDS = 5_000_000
 
+#: Trained sequence detectors a session keeps, one per (baseline log folders, file
+#: name, settings). Bounded by entries and by the baseline lines they were
+#: trained on, which is what their n-gram and pair counts grow with.
+MAX_SEQUENCE_MODELS = 1_000
+MAX_SEQUENCE_MODEL_LINES = 2_000_000
+
 
 def default_cache_dir():
     """Cache root: ``$LOGLEAD_MCP_CACHE``, else ``$XDG_CACHE_HOME/loglead-mcp``."""
@@ -134,6 +140,9 @@ class Session:
     #: key -> word counts. See cached_folder_counts. Cleared with vocabularies.
     folder_counts: "OrderedDict[tuple, tuple]" = dataclass_field(default_factory=OrderedDict)
     _folder_count_words: int = 0
+    #: key -> trained sequence detectors. See cached_sequence_model. Cleared with vocabularies.
+    sequence_models: "OrderedDict[tuple, dict]" = dataclass_field(default_factory=OrderedDict)
+    _sequence_model_lines: int = 0
     _dirty: bool = False
 
     # -- introspection ----------------------------------------------------- #
@@ -290,12 +299,33 @@ class Session:
             self._folder_count_words -= len(evicted.counts)
         return value
 
+    def cached_sequence_model(self, key, build):
+        """A file's trained sequence detectors for ``key``: kept from an earlier call,
+        else ``build()``. The ``get_model`` hook of sequence_line_event_prediction, which
+        a caller checking one target per call against the same baseline log folders
+        would otherwise retrain on every call."""
+        self.touch()
+        cache = self.sequence_models
+        if key in cache:
+            cache.move_to_end(key)
+            return cache[key]
+        value = build()
+        cache[key] = value
+        self._sequence_model_lines += value["n_lines"] if value else 0
+        while len(cache) > 1 and (len(cache) > MAX_SEQUENCE_MODELS
+                                  or self._sequence_model_lines > MAX_SEQUENCE_MODEL_LINES):
+            _, evicted = cache.popitem(last=False)
+            self._sequence_model_lines -= evicted["n_lines"] if evicted else 0
+        return value
+
     def clear_content_caches(self):
         """Drop everything computed from the text or the folder names."""
         self.vocabularies.clear()
         self.clean_ranges.clear()
         self.folder_counts.clear()
         self._folder_count_words = 0
+        self.sequence_models.clear()
+        self._sequence_model_lines = 0
 
     def _cached(self, cache, limit, key, build):
         self.touch()

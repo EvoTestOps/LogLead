@@ -15,6 +15,7 @@ DataFrame, so a caller that cannot look at the picture can still reason about
 the positions.
 """
 
+import functools
 import logging
 import time
 
@@ -422,6 +423,12 @@ def plot_file_content(
     return per_file, df
 
 
+@functools.lru_cache(maxsize=1)
+def _plotly_white():
+    import plotly.io as pio
+    return pio.templates["plotly_white"].to_plotly_json()
+
+
 def plot_line_scores(df, title, display_mode="markers"):
     """Chronological plot of anomaly_line_content's (or sequence_line_event_prediction's)
     per-line anomaly scores.
@@ -445,14 +452,16 @@ def plot_line_scores(df, title, display_mode="markers"):
         prefix: [col for col in df.columns if prefix in col]
         for prefix in ("kmeans", "IF", "RM", "OOVD", "NEP", "LAP")
     }
-    line_numbers = df["line_number"].to_list()
+    # numpy arrays, not lists: plotly validates a list element by element, which
+    # took most of the time of a plot of a few thousand lines.
+    line_numbers = df["line_number"].to_numpy()
     hover_text = df.select(
         pl.format(
             "Log: {}<br>{}",
             pl.col("m_message").str.slice(0, 100),
             pl.col("m_message").str.slice(100, 105),
         )
-    ).to_series().to_list()
+    ).to_series().to_numpy()
 
     normalized = df
     for columns in measure_groups.values():
@@ -475,7 +484,7 @@ def plot_line_scores(df, title, display_mode="markers"):
         for member_index, col in enumerate(columns):
             shared = dict(
                 x=line_numbers,
-                y=normalized[col].to_list(),
+                y=normalized[col].to_numpy(),
                 name=col,
                 connectgaps=False,
                 # Draw order puts every line over every scatter; legendrank keeps
@@ -490,8 +499,8 @@ def plot_line_scores(df, title, display_mode="markers"):
                 # One marker per log line, so an outline would fill the gaps
                 # between them into a smear.
                 marker["line"] = {"width": 0}
-                scatters.append(go.Scatter(
-                    mode=display_mode, marker=marker, line=dict(color=color),
+                scatters.append(dict(
+                    type="scatter", mode=display_mode, marker=marker, line=dict(color=color),
                     # The log line itself is what a raw score is worth hovering,
                     # so only these four traces carry it. Plotly serializes each
                     # trace's `text` separately, so putting it on the averages
@@ -503,8 +512,8 @@ def plot_line_scores(df, title, display_mode="markers"):
                 ))
             else:
                 rank = windows.index(window)
-                lines.append(go.Scatter(
-                    mode="lines",
+                lines.append(dict(
+                    type="scatter", mode="lines",
                     # A point on a rolling mean is not a log line, so its hover
                     # answers where and how much instead -- built by plotly from
                     # the trace name and the coordinates, carrying no per-line
@@ -518,14 +527,15 @@ def plot_line_scores(df, title, display_mode="markers"):
                     **shared,
                 ))
 
-    fig = go.Figure()
-    for trace in scatters + lines:
-        fig.add_trace(trace)
-
-    fig.update_layout(
-        title=title,
-        xaxis_title="Line Number",
-        yaxis_title="Normalized Anomaly Score (0-1)",
-        template="plotly_white",
-    )
-    return fig
+    # Unvalidated: plotly's validation of the traces and the template took most of
+    # the time of a figure, and a call draws one per scored file. The figure is
+    # fixed here and checked by the tests, so there is nothing for it to catch.
+    return go.Figure({
+        "data": scatters + lines,
+        "layout": {
+            "title": {"text": title},
+            "xaxis": {"title": {"text": "Line Number"}},
+            "yaxis": {"title": {"text": "Normalized Anomaly Score (0-1)"}},
+            "template": _plotly_white(),
+        },
+    }, _validate=False)
