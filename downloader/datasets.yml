@@ -242,3 +242,14 @@ datasets:
     # lo2-sample.zip, not the 46 GB lo2-data.zip (~450 GB unpacked) of all 1,740 runs.
     url: https://zenodo.org/records/14938118/files/lo2-sample.zip?download=1
     download: true
+  - name: logevol
+    type: parsed-all  # per block: Content (message only, no header/timestamp) + templates, in pickles
+    labels: true
+    labeling_level: sequence  # 0/1 label per Spark block / Hadoop session; Hadoop also has rca_label
+    paper: huo2023evlog
+    # Spark 2.4.0/3.0.3 and Hadoop 2.10.2/3.3.3 under HiBench workloads with injected faults, each
+    # pre-split into session_{train,valid,test}.pkl. Served as Logevol.zip but it is a .tar.gz.
+    # SharePoint link from github.com/YintongHuo/EvLog; the URL has no file name, so it is saved
+    # under the share token and not unpacked.
+    url: https://smu-my.sharepoint.com/:u:/g/personal/ythuo_smu_edu_sg/IQBsHUy0DktJQYzm5cozeQvnAcwWZjljocP5HJ5mTer4SfI?download=1
+    download: true
