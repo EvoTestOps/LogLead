@@ -16,6 +16,7 @@ DataFrames throughout (not Pandas).
 - Smoke tests: `uv run demo/HDFS_samples.py`, `uv run demo/TB_samples.py`.
 - Full suite (downloads real datasets, ~30 min): `uv run tests/main.py`, chaining `downloader/download_data.py` then `tests/loaders.py` / `enhancers.py` / `anomaly_detectors.py`. Plain scripts, not pytest — read console output for `MISMATCH!`/errors. Run a stage directly to iterate once its input parquet exists in `<root_folder>/test_data/`. Other dataset families via `--config tests/datasets_*.yml`.
 - `uv run tests/log_file_detection.py --config <cfg>` — checks `AutoLoader` format detection without loading full data; covers datasets too large to load.
+- Step-time records (`loglead/perf.py`): `uv run --extra mcp tests/mcp/perf.py` (synthetic data, under 1 min).
 - MCP server tests (needs `uv sync --extra mcp`): `uv run tests/mcp/server.py`; perf grid: `uv run tests/mcp/benchmark.py` (see `tests/mcp/PERFORMANCE.md`).
 - Downloader: `uv run downloader/download_data.py [--config <cfg>]`. Full set ~7GB download / ~104GB unzipped — check disk space first.
 - No linter, formatter, or CI configured — don't invent one unless asked.
@@ -42,4 +43,5 @@ Datasets are **event-based** (every line independently labeled, no `df_seq`, e.g
 - Keep `loglead/loaders/README.md` in sync when adding/changing a loader.
 - Logging in `loglead/`: stdlib `logging.getLogger(__name__)`, never configure logging (handlers/`basicConfig`/levels) or write to stdout — hosts and the stdio MCP transport depend on it. 
 - Detector scores are not bit-reproducible (no `random_state`, threaded sklearn) — never assert exact score values in tests; use rank-based checks with margin.
+- `loglead/perf.py` wraps functions by name (its `STEPS` table). If you rename, move or split a function in `STEPS`, update `STEPS`; `tests/mcp/perf.py` fails if a name is missing. Keep timer code out of the other modules.
 - Do not write comments to code when you make trivial changes

@@ -239,6 +239,35 @@ uv run demo/mcp_demo.py --log-root /path/to/Hadoop
 The underlying analyses are also importable directly, without MCP — see
 [`loglead/delta/`](loglead/delta/).
 
+### Time of each tool and step
+
+Terms: a **tool** is an MCP tool, such as `anomaly_file_content`. A **call** is one run of a tool.
+A **step** is one function in `STEPS` of [`loglead/perf.py`](loglead/perf.py). A **voter** is a
+detector or a measure that gives its own score, such as `KMeans`, `NEP` or `Prefix`.
+
+`loglead.perf.instrument()` wraps the steps. Then each run of a step sends one DEBUG record to the
+logger `loglead.perf`, with the dict `record.perf`:
+
+* `step`: the step, as `Class.method` or `module.function`.
+* `voter`: the voter of the step, or `None` if the voters of the call share the step.
+* `wall_s`, `cpu_s`: self time, i.e. the time of the step without the steps that it runs. The steps
+  do not overlap, so their sum is less than or equal to the time of the call.
+* `cache`: `hit` or `miss` for the cache steps, else `None`.
+* `rows`: the rows that the step reads, or `None`.
+
+LogLead does not configure logging, so set the level of `loglead.perf` yourself:
+
+```python
+import logging
+from loglead import perf
+
+perf.instrument()
+log = logging.getLogger("loglead.perf")
+log.setLevel(logging.DEBUG)   # also needed when the host sets "loglead" to a higher level
+log.propagate = False
+log.addHandler(my_handler)    # my_handler.emit(record) reads record.perf
+```
+
 
 ## Testing
 Typically, our test procedure includes running the following. The demos can reveal obvious errors quickly, while the full test set takes a bit longer to run—up to 30minutes.

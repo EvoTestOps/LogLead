@@ -7,6 +7,11 @@ bump means something that worked before needs changing.
 
 ### Added
 
+- **`loglead.perf`**: the time of each step of a tool call, for the cost of each voter (a detector or
+  a measure that gives its own score). `loglead.perf.instrument()` wraps the steps in
+  `loglead.perf.STEPS`. Then each run of a step sends one DEBUG record to the logger `loglead.perf`:
+  step, voter (`None` for a shared step), self wall and CPU time, cache hit or miss, and rows. If you
+  do not call `instrument()`, nothing changes and the cost is 0.
 - **Per-dataset masks** in `loglead.delta.masking`, one for each dataset family LogLead loads
   (`hdfs`, `bgl`, `hadoop`, `thunderbird`, `spirit`, `liberty`, `openstack`, `lo2`, `nezha`, `zeek`,
   `access_log`, `iis`, `syslog`, `logfmt`, `loghub`, `gha`, `pro_android`, `comp_ws`, `ait_ads`,
