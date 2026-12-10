@@ -430,9 +430,13 @@ class AnomalyDetector:
         to be derived here, as the distance that `contamination` of the training rows exceed. It
         is kept on the fitted model, the way sklearn keeps IsolationForest's own `offset_`, so it
         cannot outlive the clustering it was computed from.
+
+        KMeans needs at least as many training rows as clusters, so `n_clusters` is cut to the
+        row count. With 1 row, that row is the only centre and the score is the distance from it.
         """
-        self.train_model(KMeans, filter_anos=filter_anos, n_init="auto", n_clusters=n_clusters)
         X_train_to_use = self.X_train_no_anos if filter_anos else self.X_train
+        n_clusters = min(n_clusters, X_train_to_use.shape[0])
+        self.train_model(KMeans, filter_anos=filter_anos, n_init="auto", n_clusters=n_clusters)
         self.model.distance_threshold_ = np.quantile(self._kmeans_distance(X_train_to_use),
                                                      1 - contamination)
 

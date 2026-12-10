@@ -423,8 +423,8 @@ def _left_out_scores(df, field, name, clean_names, lines, detectors, vectorizer,
             detector_params=detector_params, get_model=get_model,
             key=model_key(key, lines, file_name, train, vectorizer, detectors, detector_params))
     except ValueError as error:
-        # The baseline is one folder smaller than the target's, which can be too
-        # few for the detector parameters (KMeans n_clusters=3 on two folders).
+        # The baseline is one folder smaller than the target's, which some detector
+        # parameters cannot fit. KMeans is not one of them: it cuts n_clusters to the rows.
         logger.debug("clean range: scoring %s left out failed: %s", name, error)
         return None
     return {column: scored.get_column(column).max()

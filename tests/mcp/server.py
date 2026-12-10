@@ -8,7 +8,7 @@ the exit code is non-zero if anything failed.
 Run it with::
 
     uv run tests/mcp/server.py                     # everything
-    uv run tests/mcp/server.py --only hadoop       # one stage: data, hadoop, hdfs, split, detect, crash, multi_root, threshold, word_counts, line_tools, anomaly_models
+    uv run tests/mcp/server.py --only hadoop       # one stage: data, hadoop, hdfs, split, detect, crash, multi_root, threshold, word_counts, line_tools, anomaly_models, kmeans_rows
     uv run tests/mcp/server.py --regenerate        # rebuild the log roots first
     uv run tests/mcp/server.py --keep-artifacts    # keep the tables and plots written
 
@@ -2592,6 +2592,64 @@ def stage_anomaly_models(check, workdir):
         anomaly._fit = real_fit
 
 
+def stage_kmeans_rows(check):
+    """KMeans with fewer training rows than clusters: n_clusters is cut to the row
+    count, so the fit, and the detectors after it in the loop, still give scores."""
+    check.section("22. KMeans with few training rows (synthetic)")
+    from loglead import AnomalyDetector
+
+    def fitted(train_rows, test_rows, labels=None, **kmeans_params):
+        train = pl.DataFrame({"e_words": train_rows})
+        if labels is not None:
+            train = train.with_columns(pl.Series("anomaly", labels))
+        sad = AnomalyDetector(item_list_col="e_words", print_scores=False, auc_roc=True)
+        sad.train_df, sad.test_df = train, pl.DataFrame({"e_words": test_rows})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            sad.prepare_train_test_data(vectorizer_class=log_root.create_vectorizer("Count"))
+            sad.train_KMeans(**kmeans_params)
+            scores = sad.predict()["pred_ano_proba"].to_list()
+        return sad.model, scores
+
+    one, other = ["a", "b", "c"], ["x", "y"]
+    model, scores = fitted([one], [one, other])
+    check.eq("1 training row: 1 cluster", model.n_clusters, 1)
+    check.ok("...a test row equal to it scores 0, a different row more than 0",
+             scores[0] == 0 and scores[1] > 0, str(scores))
+    model, _ = fitted([one, one], [one, other])
+    check.ok("2 equal training rows fit", model.n_clusters <= 2, str(model.n_clusters))
+    model, _ = fitted([one, other], [one, other], n_clusters=3)
+    check.eq("n_clusters=3 with 2 training rows uses 2 clusters", model.n_clusters, 2)
+    model, _ = fitted([one, other, ["p", "q"]], [one, other], labels=[False, True, True],
+                      filter_anos=True)
+    check.eq("filter_anos=True counts the rows without anomalies", model.n_clusters, 1)
+    model, _ = fitted([one, other, ["p", "q"]], [one, other])
+    check.eq("2 or more rows keep the default n_clusters=2", model.n_clusters, 2)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        scored = anomaly.run_anomaly_detection(pl.DataFrame({"e_words": [one]}),
+                                               pl.DataFrame({"e_words": [one, other]}),
+                                               "e_words")
+    columns = [column for _, column in anomaly.DETECTORS.values()]
+    check.ok("a 1-row train frame gives every detector's scores, none null",
+             all(column in scored.columns and scored[column].null_count() == 0
+                 for column in columns), str(scored.columns))
+
+    # The file is in 2 of the 3 clean folders, so leaving one of those 2 out
+    # leaves a fit on 1 folder.
+    df = pl.DataFrame({"folder": ["c0", "c1", "c0", "c1", "c2"],
+                       "file_name": ["a.log", "a.log", "b.log", "b.log", "b.log"],
+                       "e_words": [one, other, one, other, one]})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        ranged = anomaly.clean_range(df, "e_words", ["c0", "c1", "c2"], file_name="a.log")
+    check.ok("clean_range whose left-out fit has 1 folder gives a range for every detector",
+             ranged is not None and ranged.height == len(anomaly.DETECTORS)
+             and ranged.null_count().sum_horizontal().item() == 0,
+             str(ranged))
+
+
 # --------------------------------------------------------------------------- #
 # Stage 14 -- BGL: the real single-file case, opt-in
 # --------------------------------------------------------------------------- #
@@ -2675,13 +2733,13 @@ def stage_bgl(check, datasets_folder, workdir):
 # --------------------------------------------------------------------------- #
 
 STAGES = ("data", "hadoop", "hdfs", "split", "detect", "crash", "multi_root", "threshold",
-          "word_counts", "line_tools", "anomaly_models", "bgl")
+          "word_counts", "line_tools", "anomaly_models", "kmeans_rows", "bgl")
 
 #: What runs when no --only is given. 'bgl' is out because it needs the 743 MB
 #: loghub download and writes a second copy of it; everything else here runs on
 #: data this suite builds for itself.
 DEFAULT_STAGES = ("data", "hadoop", "hdfs", "split", "detect", "crash", "multi_root",
-                  "threshold", "word_counts", "line_tools", "anomaly_models")
+                  "threshold", "word_counts", "line_tools", "anomaly_models", "kmeans_rows")
 
 
 def main():
@@ -2761,6 +2819,8 @@ def main():
             run_stage(check, stage_line_tools, check, workdir)
         if "anomaly_models" in stages:
             run_stage(check, stage_anomaly_models, check, workdir)
+        if "kmeans_rows" in stages:
+            run_stage(check, stage_kmeans_rows, check)
         if "bgl" in stages:
             run_stage(check, stage_bgl, check, datasets_folder, workdir)
     finally:
