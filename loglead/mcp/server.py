@@ -1240,12 +1240,12 @@ _DISTANCE_SINGLE_MEASURE_NOTE = (
 
 
 _CLEAN_RANGE_NOTE = (
-    "threshold_score above 1 means the target differs from the baseline folders "
-    "more than any baseline folder differs from the others; 0 means as much as "
-    "a typical one, below 0 less. clean_min/clean_mid/clean_max are the min, median and "
-    "max of each baseline folder's median distance to the other baseline folders, "
-    "and threshold_score = (target - clean_mid) / (clean_max - clean_mid), "
-    "with target the target's median distance to them. This is a clean baseline only if the "
+    "threshold_score = target - clean_mid, in distance units, with target the "
+    "target's median distance to the baseline folders. clean_min/clean_mid/clean_max "
+    "are the min, median and max of each baseline folder's median distance to the "
+    "other baseline folders. threshold_score above clean_max - clean_mid means the "
+    "target differs from the baseline folders more than any baseline folder differs "
+    "from the others; 0 means as much as a typical one, below 0 less. This is a clean baseline only if the "
     "baseline folders are known-clean runs. If every target you check lands "
     "inside the clean range, either at least one baseline folder is not really "
     "clean and stretches clean_max, or the targets really are normal; both are "
@@ -1277,13 +1277,6 @@ def _clean_range_notes(clean, n_baseline):
     if n_baseline > distance.MAX_CLEAN_FOLDERS:
         notes.append(_CLEAN_SAMPLE_NOTE.format(sampled=distance.MAX_CLEAN_FOLDERS,
                                                n=n_baseline))
-    flat = clean.filter(pl.col("threshold_score").is_null())["measure"].unique(
-        maintain_order=True).to_list()
-    if flat:
-        notes.append(
-            f"threshold_score is null for {', '.join(flat)}: clean_max equals clean_mid "
-            "there, so the baseline folders give no spread to scale by."
-        )
     return notes
 
 
@@ -1354,12 +1347,11 @@ def distance_folder_filename(
             when you have them.
         threshold: Leave True to learn whether the target is abnormal: the
             target is compared against baseline and gets a score per measure
-            (threshold_score). Needs 3 or more baseline folders. 0 is a typical
-            baseline folder and 1 the most unusual one, so 1 or lower means
-            within the baseline range and above 1 outside it; 2 means twice as
-            far from typical as the most unusual baseline folder. Around 2 or
-            more is most likely an anomaly; just above 1 may still be normal
-            variation. Set False when you want the closest matches and not how
+            (threshold_score = target distance - clean_mid). Needs 3 or more
+            baseline folders. 0 is a typical baseline folder; up to
+            clean_max - clean_mid is within the baseline range and above it
+            outside. Twice clean_max - clean_mid or more is most likely an
+            anomaly; just above it may still be normal variation. Set False when you want the closest matches and not how
             unusual the target is; rows are then returned and nothing extra is
             computed.
         max_rows: Rows returned inline, largest distance (least similar) first.
@@ -1429,12 +1421,11 @@ def distance_folder_content(
             Compression distance is slow and its ranking is often less reliable.
         threshold: Leave True to learn whether the target is abnormal: the
             target is compared against baseline and gets a score per measure
-            (threshold_score). Needs 3 or more baseline folders. 0 is a typical
-            baseline folder and 1 the most unusual one, so 1 or lower means
-            within the baseline range and above 1 outside it; 2 means twice as
-            far from typical as the most unusual baseline folder. Around 2 or
-            more is most likely an anomaly; just above 1 may still be normal
-            variation. Set False when you want the closest matches and not how
+            (threshold_score = target distance - clean_mid). Needs 3 or more
+            baseline folders. 0 is a typical baseline folder; up to
+            clean_max - clean_mid is within the baseline range and above it
+            outside. Twice clean_max - clean_mid or more is most likely an
+            anomaly; just above it may still be normal variation. Set False when you want the closest matches and not how
             unusual the target is; rows are then returned and nothing extra is
             computed.
         max_rows: Rows returned inline, largest distance (least similar) first.
@@ -1520,11 +1511,11 @@ def distance_file_content(
             about one measure.
         threshold: Leave True to learn which files are abnormal: every file
             is compared against baseline and gets a score per measure
-            (threshold_score). 0 is a typical baseline folder and 1 the most
-            unusual one, so 1 or lower means within the baseline range and
-            above 1 outside it; 2 means twice as far from typical as the most
-            unusual baseline folder. Around 2 or more is most likely an anomaly;
-            just above 1 may still be normal variation. Set False when you want
+            (threshold_score = target distance - clean_mid). 0 is a typical
+            baseline folder; up to clean_max - clean_mid is within the
+            baseline range and above it outside. Twice clean_max - clean_mid
+            or more is most likely an anomaly; just above it may still be
+            normal variation. Set False when you want
             the closest matches and not how unusual the files are; rows are
             then returned and nothing extra is computed.
         max_rows: Rows returned inline, largest distance (least similar) first,
@@ -1807,8 +1798,9 @@ _ANOMALY_CLEAN_RANGE_NOTE = (
     "detectors; 0 means no detector puts the row outside clean variation. Each sampled "
     "baseline folder was scored like a target, against the other baseline folders, and "
     "clean_range gives the min, median and max of those scores per detector. "
-    "<detector>_threshold_score = (score - clean_mid) / (clean_max - clean_mid): 0 is "
-    "a typical clean run, below 0 lower than typical, above 1 beyond every one. This is a clean baseline "
+    "<detector>_threshold_score = score - clean_mid, in that detector's score units: 0 is "
+    "a typical clean run, below 0 lower than typical, above clean_max - clean_mid beyond "
+    "every one. This is a clean baseline "
     "only if the baseline folders are known-clean runs. If every target you check lands inside the clean range, "
     "either at least one baseline folder is not really clean and stretches clean_max, or "
     "the targets really are normal; both are possible, so check which."
@@ -1962,11 +1954,11 @@ def anomaly_folder_filename(
         threshold: Leave True to learn whether a target is abnormal: every
             target is compared against baseline and gets a score per detector
             (<detector>_threshold_score), plus above_clean_max, the number of
-            detectors scoring it above 1. 0 is a typical baseline folder and 1
-            the most unusual one, so 1 or lower means within the baseline range
-            and above 1 outside it; 2 means twice as far from typical as the
-            most unusual baseline folder. Around 2 or more is most likely an
-            anomaly; just above 1 may still be normal variation. Costs one extra
+            detectors scoring it above clean_max. Each score is the detector
+            score - clean_mid: 0 is a typical baseline folder; up to
+            clean_max - clean_mid is within the baseline range and above it
+            outside. Twice clean_max - clean_mid or more is most likely an
+            anomaly; just above it may still be normal variation. Costs one extra
             model fit per baseline folder, at most 10, none for folders the call
             already scored against the others (target_folder="ALL"). Set False
             to skip it.
@@ -2026,11 +2018,11 @@ def anomaly_folder_content(
         threshold: Leave True to learn whether a target is abnormal: every
             target is compared against baseline and gets a score per detector
             (<detector>_threshold_score), plus above_clean_max, the number of
-            detectors scoring it above 1. 0 is a typical baseline folder and 1
-            the most unusual one, so 1 or lower means within the baseline range
-            and above 1 outside it; 2 means twice as far from typical as the
-            most unusual baseline folder. Around 2 or more is most likely an
-            anomaly; just above 1 may still be normal variation. Costs one extra
+            detectors scoring it above clean_max. Each score is the detector
+            score - clean_mid: 0 is a typical baseline folder; up to
+            clean_max - clean_mid is within the baseline range and above it
+            outside. Twice clean_max - clean_mid or more is most likely an
+            anomaly; just above it may still be normal variation. Costs one extra
             model fit per baseline folder, at most 10, none for folders the call
             already scored against the others (target_folder="ALL"). Set False
             to skip it.
@@ -2108,11 +2100,11 @@ def anomaly_file_content(
         threshold: Leave True to learn whether a target is abnormal: every
             target is compared against baseline and gets a score per detector
             (<detector>_threshold_score), plus above_clean_max, the number of
-            detectors scoring it above 1. 0 is a typical baseline folder and 1
-            the most unusual one, so 1 or lower means within the baseline range
-            and above 1 outside it; 2 means twice as far from typical as the
-            most unusual baseline folder. Around 2 or more is most likely an
-            anomaly; just above 1 may still be normal variation. Costs one extra
+            detectors scoring it above clean_max. Each score is the detector
+            score - clean_mid: 0 is a typical baseline folder; up to
+            clean_max - clean_mid is within the baseline range and above it
+            outside. Twice clean_max - clean_mid or more is most likely an
+            anomaly; just above it may still be normal variation. Costs one extra
             model fit per baseline folder, at most 10, none for folders the call
             already scored against the others (target_folder="ALL"). Set False
             to skip it. folder_summary then gives one row per target folder:

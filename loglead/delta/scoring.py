@@ -195,16 +195,18 @@ def range_row(values):
 
 
 def threshold_score(value, row):
-    """(value - clean_mid) / (clean_max - clean_mid): 0 is a typical clean run,
-    below 0 closer than typical, 1 the most extreme one, above 1 beyond any of them.
-    ``value`` is a number or a Polars expression, so one row and a whole score
-    column scale the same way. Anchored on the median rather than clean_min
-    because the min comes from a single folder and is noisy. None when clean_max
-    equals clean_mid: there is no spread to scale by."""
-    mid, top = row["clean_mid"], row["clean_max"]
-    if value is None or mid is None or top is None or top - mid <= 0:
+    """value - clean_mid, in the measure's own units: 0 is a typical clean run,
+    below 0 closer than typical, above clean_max - clean_mid beyond every one.
+    Not divided by the clean spread: no scale (spread, MAD, IQR) survives clean
+    runs that all score the same, which is common (identical logs, no unseen
+    words), and any floor would be made up. ``value`` is a number or a Polars
+    expression, so one row and a whole score column are handled the same way.
+    Anchored on the median rather than clean_min because the min comes from a
+    single folder and is noisy."""
+    mid = row["clean_mid"]
+    if value is None or mid is None:
         return None
-    return (value - mid) / (top - mid)
+    return value - mid
 
 
 def highest_file(per_file, columns):

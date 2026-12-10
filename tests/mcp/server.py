@@ -771,14 +771,15 @@ def stage_hadoop_distance(check, session_id, target, file_name):
              all(row["clean_min"] <= row["clean_mid"] <= row["clean_max"]
                  for row in ranged["clean_range"]))
     check.eq("the per-comparison distances stay queryable", ranged["n_rows"], len(clean))
-    scaled = {row["measure"]: row["threshold_score"] for row in ranged["clean_range"]}
+    cosine = next(row for row in ranged["clean_range"] if row["measure"] == "cosine")
     check.ok("a held-out clean run lands inside the clean range on cosine",
-             scaled["cosine"] < 1, str(scaled))
+             cosine["threshold_score"] < cosine["clean_max"] - cosine["clean_mid"], str(cosine))
     cached = len(server.STORE.get(session_id).clean_ranges)
     outlier = server.distance_folder_content(session_id, odd, baseline_folders=clean)
-    scaled = {row["measure"]: row["threshold_score"] for row in outlier["clean_range"]}
+    cosine = next(row for row in outlier["clean_range"] if row["measure"] == "cosine")
     check.ok("a run far from the clean ones lands well beyond it on cosine",
-             scaled["cosine"] > 10, str(scaled))
+             cosine["threshold_score"] > 10 * (cosine["clean_max"] - cosine["clean_mid"]),
+             str(cosine))
     check.eq("the same clean runs reuse the cached range",
              len(server.STORE.get(session_id).clean_ranges), cached)
 
