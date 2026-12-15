@@ -180,6 +180,12 @@ class EventLogEnhancer:
     # Enrich with drain parsing results
     @_log_parse
     def parse_drain(self, field = "e_message_normalized", drain_masking=False, reparse=False, templates=False, persistence=False):
+        """Drain event ids as ``e_event_drain_id``.
+
+        :param persistence: continue from, and save to, a Drain state file in the current
+            directory. Loading that file can run code stored in it, so use only state files
+            you trust.
+        """
         self._handle_prerequisites([field])
         if reparse or "e_event_drain_id" not in self.df.columns:
             # Drain returns dict
