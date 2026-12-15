@@ -18,6 +18,7 @@ import inspect
 import json
 import logging
 import os
+import shutil
 import sys
 import time
 from pathlib import Path
@@ -399,7 +400,8 @@ def split_log_file(
         out_dir: Where to write the slices. Defaults to a directory beside the
             session cache, named after the file and the split.
         stem: Name the slices after this instead of the file's own name.
-        refresh: Split again even if these slices already exist.
+        refresh: Split again even if these slices already exist, replacing them. An
+            out_dir that holds any other file is refused.
     """
     source = os.path.abspath(os.path.expanduser(path))
     if not os.path.isfile(source):
@@ -414,7 +416,7 @@ def split_log_file(
     # same thing a fresh one does, line counts included, without reading them
     # back. It also makes a half-written split visible: slices with no manifest
     # are not treated as a usable result.
-    record = chosen / "split_manifest.json"
+    record = chosen / split.MANIFEST_NAME
     reused = record.is_file() and not refresh
     if reused:
         manifest = json.loads(record.read_text())
@@ -423,11 +425,13 @@ def split_log_file(
         manifest.pop("elapsed_seconds", None)
     else:
         # Clearing the directory first is only safe when we picked it: it is
-        # ours, keyed on this exact split. A caller-supplied out_dir that
-        # already holds something raises instead, unless refresh says otherwise.
+        # ours, keyed on this exact split. In a caller-supplied out_dir, refresh
+        # replaces old slices of this log, and any other file there raises.
+        if out_dir is None:
+            shutil.rmtree(chosen, ignore_errors=True)
         manifest = split.split_log_file(
             source, str(chosen), n_slices=n_slices, by=by, stem=stem,
-            overwrite=out_dir is None or refresh,
+            overwrite=refresh,
         )
         record.write_text(json.dumps(manifest, indent=2))
     manifest["reused_existing_slices"] = reused

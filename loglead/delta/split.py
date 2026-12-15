@@ -31,6 +31,7 @@ or 70 GB.
 import gzip
 import logging
 import os
+import re
 import shutil
 import time
 
@@ -42,6 +43,9 @@ _BUFFER = 8 << 20
 
 #: How a file may be cut. Both are constant-memory streaming passes over it.
 SPLIT_MODES = ("lines", "bytes")
+
+#: Written beside the slices by the MCP server, so it is replaced along with them.
+MANIFEST_NAME = "split_manifest.json"
 
 #: Extensions meaning "this is compressed", stripped from the slice name so a
 #: slice of BGL.log.gz is BGL_slice_000.log rather than BGL_slice_000.log.gz --
@@ -61,8 +65,8 @@ def _open_maybe_gzip(path):
     return open(path, "rb")
 
 
-def _slice_names(path, n_slices, stem=None):
-    """``<stem>_slice_<NNN><ext>`` per slice, zero-padded to fit ``n_slices``."""
+def _slice_stem(path, stem=None):
+    """``(stem, extension)`` that every slice of ``path`` is named with."""
     base = os.path.basename(path)
     for suffix in _COMPRESSED:
         if base.lower().endswith(suffix):
@@ -73,7 +77,12 @@ def _slice_names(path, n_slices, stem=None):
         # A log with no extension still deserves one, since filename_pattern
         # defaults to "*.log" and would otherwise match none of the slices.
         ext = ".log"
-    stem = stem or default_stem
+    return stem or default_stem, ext
+
+
+def _slice_names(path, n_slices, stem=None):
+    """``<stem>_slice_<NNN><ext>`` per slice, zero-padded to fit ``n_slices``."""
+    stem, ext = _slice_stem(path, stem)
     width = max(3, len(str(n_slices - 1)))
     return [f"{stem}_slice_{index:0{width}d}{ext}" for index in range(n_slices)]
 
@@ -103,16 +112,37 @@ def _uncompressed_size(path):
     return total
 
 
-def _check_out_dir(out_dir, overwrite):
-    """Refuse to write into a directory that already holds something."""
+def _check_out_dir(path, out_dir, stem, overwrite):
+    """The old slices of ``path`` in ``out_dir``, for the caller to delete.
+
+    Refuses a directory that holds anything else, with or without ``overwrite``:
+    ``out_dir`` may be a folder of the user's own files, named by mistake.
+    """
     if not os.path.isdir(out_dir):
-        return
-    existing = os.listdir(out_dir)
-    if existing and not overwrite:
+        return []
+    existing = sorted(os.listdir(out_dir))
+    stem, ext = _slice_stem(path, stem)
+    slice_name = re.compile(rf"{re.escape(stem)}_slice_\d{{3,}}{re.escape(ext)}")
+    old, other = [], []
+    for name in existing:
+        entry = os.path.join(out_dir, name)
+        ours = name == MANIFEST_NAME or slice_name.fullmatch(name)
+        # The log being split can itself be named like a slice.
+        if ours and not os.path.isdir(entry) and os.path.realpath(entry) != os.path.realpath(path):
+            old.append(entry)
+        else:
+            other.append(name)
+    if other:
         raise FileExistsError(
-            f"{out_dir} already holds {len(existing)} entry/entries, e.g. {existing[:3]}. "
+            f"{out_dir} holds {len(other)} file(s) or folder(s) that are not slices of this log, "
+            f"e.g. {other[:3]}. Nothing was deleted. Name an empty or new directory."
+        )
+    if old and not overwrite:
+        raise FileExistsError(
+            f"{out_dir} already holds slices of this log, e.g. {existing[:3]}. "
             f"Pass overwrite=True to replace them, or name an empty directory."
         )
+    return old
 
 
 def _check_disk_space(out_dir, needed):
@@ -215,13 +245,15 @@ def split_log_file(path, out_dir, n_slices=10, by="lines", stem=None, overwrite=
 
     :param path: the log file to split. A ``.gz`` is decompressed on the way in
         and the slices are written as plain text.
-    :param out_dir: where the slices go. Must be empty unless ``overwrite``.
+    :param out_dir: where the slices go. Must be empty, or hold only old slices of
+        this log if ``overwrite``.
     :param n_slices: how many slices to cut.
     :param by: ``"lines"`` for equal line counts (two streaming passes: count,
         then write), or ``"bytes"`` for equal byte spans cut forward to the next
         newline (one pass, the faster of the two, but line counts drift).
     :param stem: name the slices after this instead of the source file's stem.
-    :param overwrite: replace whatever ``out_dir`` already holds.
+    :param overwrite: replace the old slices of this log in ``out_dir``. Anything else
+        there raises ``FileExistsError``, and nothing is deleted.
     :returns: a manifest dict -- ``out_dir``, ``by``, ``n_slices``,
         ``total_lines``, ``total_bytes``, ``elapsed_seconds``, and ``slices``,
         one ``{file, bytes, lines}`` per slice.
@@ -248,7 +280,7 @@ def split_log_file(path, out_dir, n_slices=10, by="lines", stem=None, overwrite=
         )
 
     out_dir = os.path.abspath(os.path.expanduser(str(out_dir)))
-    _check_out_dir(out_dir, overwrite)
+    old_slices = _check_out_dir(path, out_dir, stem, overwrite)
 
     total_bytes = _uncompressed_size(path)
     if total_bytes == 0:
@@ -264,13 +296,8 @@ def split_log_file(path, out_dir, n_slices=10, by="lines", stem=None, overwrite=
 
     os.makedirs(out_dir, exist_ok=True)
     targets = [os.path.join(out_dir, name) for name in _slice_names(path, n_slices, stem)]
-    if overwrite:
-        for existing in os.listdir(out_dir):
-            victim = os.path.join(out_dir, existing)
-            if os.path.isdir(victim):
-                shutil.rmtree(victim)
-            else:
-                os.remove(victim)
+    for old in old_slices:
+        os.remove(old)
 
     logger.info("split_log_file: %s into %d slice(s) by %s, writing to %s.",
                 path, n_slices, by, out_dir)

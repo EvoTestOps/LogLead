@@ -1673,6 +1673,43 @@ def stage_split(check, workdir):
                  os.path.join(workdir, "split-1"), n_slices=1)
     check.raises("a non-empty output directory is refused without overwrite",
                  FileExistsError, split.split_log_file, source, out, n_slices=10)
+    again = split.split_log_file(source, out, n_slices=5, overwrite=True)
+    check.eq("overwrite replaces ten old slices with five",
+             sorted(os.listdir(out)), [entry["file"] for entry in again["slices"]])
+    split.split_log_file(source, out, n_slices=10, overwrite=True)
+
+    kept = os.path.join(workdir, "split-kept")
+    split.split_log_file(source, kept, n_slices=2)
+    with open(os.path.join(kept, "thesis.txt"), "w") as handle:
+        handle.write("not a slice")
+    before = sorted(os.listdir(kept))
+    check.raises("overwrite refuses a directory that holds other files",
+                 FileExistsError, split.split_log_file, source, kept, n_slices=2, overwrite=True)
+    check.eq("...and deletes nothing", sorted(os.listdir(kept)), before)
+
+    named = os.path.join(workdir, "split-named")
+    os.makedirs(named)
+    own = os.path.join(named, "app_slice_000.log")
+    shutil.copy(source, own)
+    check.raises("overwrite refuses to delete the log it is splitting",
+                 FileExistsError, split.split_log_file, own, named, n_slices=2, stem="app",
+                 overwrite=True)
+    check.ok("...which is still there", os.path.exists(own))
+
+    for label, out_dir in (("a named directory", os.path.join(workdir, "split-tool")),
+                           ("the cache directory", None)):
+        server.split_log_file(source, n_slices=3, out_dir=out_dir)
+        check.ok(f"{label}: the same split is reused",
+                 server.split_log_file(source, n_slices=3, out_dir=out_dir)
+                 ["reused_existing_slices"])
+        check.ok(f"{label}: refresh splits again",
+                 not server.split_log_file(source, n_slices=3, out_dir=out_dir, refresh=True)
+                 ["reused_existing_slices"])
+    renamed = server.split_log_file(source, n_slices=3, stem="other", refresh=True)
+    check.eq("the cache directory is cleared when the stem changes",
+             sorted(os.listdir(renamed["out_dir"])),
+             [f"other_slice_{index:03d}.log" for index in range(3)] + ["split_manifest.json"])
+
     check.raises("a directory is refused: it is already a log root",
                  FileNotFoundError, split.split_log_file, workdir,
                  os.path.join(workdir, "split-dir"), n_slices=10)

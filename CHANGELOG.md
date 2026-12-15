@@ -52,6 +52,9 @@ bump means something that worked before needs changing.
 - `anomaly_line_content` no longer uses memory that grows with the square of the number of target
   folders scored in one call. 32 target folders of 2,500 lines each now peak at about 400 MB
   instead of about 960 MB.
+- `split_log_file` with `overwrite=True` (`refresh=True` in the MCP tool) deletes only the old
+  slices of the same log. It deleted everything in the output directory before. A directory that
+  holds anything else now raises `FileExistsError`, and nothing is deleted.
 
 ## 2.1.0 - 2026-09-22
 
