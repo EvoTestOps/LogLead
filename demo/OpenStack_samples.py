@@ -2,7 +2,7 @@
 # Source: https://tubcloud.tu-berlin.de/s/wNTbFW5wfWxqpCH
 # There is no bundled OpenStack sample. Like the RawLoader demos, this script reads the data from
 # the single dataset location given by LOG_DATA_PATH (see .env.sample). Download the data with:
-#   uv run downloader/download_data.py --datasets openstack-line-labels-22
+#   uv run log-datasets --datasets openstack-line-labels-22 --location <LOG_DATA_PATH>
 # which places OpenStack_data_original.csv into <LOG_DATA_PATH>/openstack-line-labels-22/
 
 # ______________________________________________________________________________
@@ -32,7 +32,7 @@ if not os.path.isfile(openstack_data):
     raise FileNotFoundError(
         f"OpenStack data not found at {openstack_data}. Set LOG_DATA_PATH in your .env "
         f"(see .env.sample) and download the data with:\n"
-        f"  uv run downloader/download_data.py --datasets openstack-line-labels-22")
+        f"  uv run log-datasets --datasets openstack-line-labels-22 --location {full_data or '<LOG_DATA_PATH>'}")
 
 df = pl.read_csv(openstack_data)
 print(f"Read OpenStack data. Numbers of events: {len(df)}")

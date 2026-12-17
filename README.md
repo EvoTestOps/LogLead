@@ -54,50 +54,22 @@ Or with `pip`:
 ```
 python RawLoader_NoLabels.py
 ```
-Finally, you can try downloading data. The [downloader](https://github.com/EvoTestOps/LogLead/blob/main/downloader/download_data.py) script fetches the public datasets listed in [downloader/datasets.yml](https://github.com/EvoTestOps/LogLead/blob/main/downloader/datasets.yml). See what's on offer, then pick what you want with `--datasets`:
+Finally, you can download public log datasets with [log-datasets](https://github.com/EvoTestOps/log-datasets), which used to be the `downloader/` folder of this repo. See what's on offer, then pick what you want:
 ```
-uv run downloader/download_data.py --list
-uv run downloader/download_data.py --datasets openstack-line-labels-22 hdfs
-```
-`--datasets` is a whitelist: **only** the datasets you name are fetched and every other entry in the
-config is skipped, whatever its `download:` flag says. Conversely a dataset you do name is fetched
-even if its entry says `download: false`. An unknown name stops the script before anything is
-downloaded, and the run starts by printing what it selected and how many entries it ignored. Leave `--datasets` off to download **everything** the config
-enables — that's ~104 GB unzipped for `datasets.yml`, so check the disk space note below first:
-```
-uv run downloader/download_data.py
-```
-Or with `pip` (after cloning the repo):
-```
-python downloader/download_data.py --datasets openstack-line-labels-22
-```
-If you've cloned the repo and want to run the test suite too, point it at one of the
-[tests/datasets_*.yml](https://github.com/EvoTestOps/LogLead/tree/main/tests) configs instead — e.g.
-[tests/datasets_mid_labels.yml](https://github.com/EvoTestOps/LogLead/blob/main/tests/datasets_mid_labels.yml),
-the one `tests/main.py` uses by default — which also controls what gets loaded and how it's used in testing:
-```
-uv run downloader/download_data.py --config tests/datasets_mid_labels.yml
+uv run log-datasets --list
+uv run log-datasets --datasets openstack-line-labels-22 hdfs
 ```
 Or with `pip`:
 ```
-python downloader/download_data.py --config tests/datasets_mid_labels.yml
+pip install log-datasets
+log-datasets --datasets openstack-line-labels-22 hdfs
 ```
-**Disk space:** downloading everything in [downloader/datasets.yml](https://github.com/EvoTestOps/LogLead/blob/main/downloader/datasets.yml) transfers roughly 7 GB and the datasets expand to about 104 GB once unzipped. Make sure you have **at least ~110 GB free** before running the full downloader. The three supercomputer logs — Liberty, Spirit, and Thunderbird — account for most of it, at 30-38 GB each once unzipped.
+Each dataset goes to `~/Datasets/<name>/`; use `--location` to change the base folder. Without `--datasets` you get every dataset enabled by default, about 8.7 GB to download and 150 GB unpacked. The [log-datasets README](https://github.com/EvoTestOps/log-datasets#disk-space) lists the size of each one.
 
-If you're short on space, pass `--datasets <name> ...` to fetch only what you need, or edit the `datasets:` list in [downloader/datasets.yml](https://github.com/EvoTestOps/LogLead/blob/main/downloader/datasets.yml) (or the relevant `tests/datasets_*.yml` if you're using `--config tests/datasets_*.yml`) and set `download: false` for datasets you don't need.
-
-| Dataset | Download size | Unzipped size |
-|---|---|---|
-| BGL | 58 MB | 709 MB |
-| Hadoop | 3 MB | 49 MB |
-| HDFS | 187 MB | 1.8 GB |
-| Liberty | 672 MB | 30 GB |
-| Spirit | 906 MB | 38 GB |
-| Thunderbird | 2.0 GB | 30 GB |
-| Nezha (git clone) | ~2.9 GB | 2.9 GB |
-| ADFA-LD | 2.4 MB | 26 MB |
-| AWSCTD | 10 MB | 559 MB |
-| **Total** | **~6.7 GB** | **~104 GB** |
+If you've cloned the repo and want to run the test suite too, `uv run tests/main.py` downloads what it needs. To only download the data of one of the [tests/datasets_*.yml](https://github.com/EvoTestOps/LogLead/tree/main/tests) configs:
+```
+uv run log-datasets --config tests/datasets_mid_labels.yml
+```
 
 
 ### Known issues

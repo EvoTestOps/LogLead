@@ -1268,8 +1268,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--datasets", default=None,
-                        help="Where the log roots live. Defaults to root_folder in "
-                             "downloader/datasets.yml.")
+                        help="Where the log roots live. Defaults to ~/Datasets.")
     parser.add_argument("--only", choices=("hadoop", "hdfs", "bgl"), action="append",
                         dest="roots", help="Benchmark one log root; repeatable. 'bgl' needs "
                                            "<datasets>/bgl/BGL.log and writes its reduced copies "

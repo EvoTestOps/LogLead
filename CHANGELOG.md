@@ -20,6 +20,10 @@ bump means something that worked before needs changing.
 
 ### Changed
 
+- The downloader is now a separate package, [log-datasets](https://github.com/EvoTestOps/log-datasets). The `downloader/` folder is
+  removed: run `log-datasets` instead of `downloader/download_data.py`, with the same options.
+  `requests`, `tqdm`, `GitPython` and `py7zr` are no longer LogLead dependencies: only the downloader
+  used them.
 - `merged` replaces `myllari_extended` as the default mask of `loglead.delta` and the MCP server.
   Pass `mask_pattern="myllari_extended"` to keep the old templates. `EventLogEnhancer.mask()`'s own
   default is unchanged.

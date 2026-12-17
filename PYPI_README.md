@@ -66,27 +66,13 @@ To try [RawLoaderDemo](https://github.com/EvoTestOps/LogLead/blob/main/demo/RawL
 ```
 uv run demo/RawLoader_NoLabels.py    # or: python RawLoader_NoLabels.py
 ```
-Finally, you can download all public datasets with the [downloader](https://github.com/EvoTestOps/LogLead/blob/main/downloader/download_data.py) script — or, if you've cloned the repo and want to run the test suite too, point it at one of the [tests/datasets_*.yml](https://github.com/EvoTestOps/LogLead/tree/main/tests) configs instead (e.g. [tests/datasets_mid_labels.yml](https://github.com/EvoTestOps/LogLead/blob/main/tests/datasets_mid_labels.yml), the one `tests/main.py` uses by default):
+Finally, you can download public log datasets with [log-datasets](https://github.com/EvoTestOps/log-datasets):
 ```
-uv run downloader/download_data.py                                            # or: python downloader/download_data.py
-uv run downloader/download_data.py --config tests/datasets_mid_labels.yml     # or with pip, same --config flag
+pip install log-datasets
+log-datasets --list
+log-datasets --datasets openstack-line-labels-22 hdfs
 ```
-**Disk space:** downloading everything transfers roughly 7 GB and expands to about 104 GB unzipped — check you have **~110 GB free**. Liberty, Spirit, and Thunderbird account for most of it, at 30-38 GB each.
-
-If you're short on space, edit the `datasets:` list in [downloader/datasets.yml](https://github.com/EvoTestOps/LogLead/blob/main/downloader/datasets.yml) (or the relevant `tests/datasets_*.yml` if you're using `--config tests/datasets_*.yml`) and set `download: false` for datasets you don't need.
-
-| Dataset | Download size | Unzipped size |
-|---|---|---|
-| BGL | 58 MB | 709 MB |
-| Hadoop | 3 MB | 49 MB |
-| HDFS | 187 MB | 1.8 GB |
-| Liberty | 672 MB | 30 GB |
-| Spirit | 906 MB | 38 GB |
-| Thunderbird | 2.0 GB | 30 GB |
-| Nezha (git clone) | ~2.9 GB | 2.9 GB |
-| ADFA-LD | 2.4 MB | 26 MB |
-| AWSCTD | 10 MB | 559 MB |
-| **Total** | **~6.7 GB** | **~104 GB** |
+Each dataset goes to `~/Datasets/<name>/`; use `--location` to change the base folder. Without `--datasets` you get every dataset enabled by default, about 8.7 GB to download and 150 GB unpacked. The [log-datasets README](https://github.com/EvoTestOps/log-datasets#disk-space) lists the size of each one.
 
 ### Known issues
 

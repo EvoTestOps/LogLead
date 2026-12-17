@@ -1090,6 +1090,22 @@ wheels = [
 ]
 
 [[package]]
+name = "log-datasets"
+version = "0.1.1"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "gitpython" },
+    { name = "py7zr" },
+    { name = "pyyaml" },
+    { name = "requests" },
+    { name = "tqdm" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/78/9d/b2fb375bbe80a0492ffa8c17bde722898f687cfc29a4beacf63df0c7c1a7/log_datasets-0.1.1.tar.gz", hash = "sha256:8f2418c778c5f9942f451083493462903efd7d3e0536660ef158dc1f73d33be9", size = 29565, upload-time = "2026-12-17T16:20:47.591Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/78/a3/f7596edf56065257f73b6dfa561d961dbf81def13c356e1eaf782f8b9597/log_datasets-0.1.1-py3-none-any.whl", hash = "sha256:78fcc668d901f32ccf09b0d2035b7235472c27b187ec4fb7b7d13cd7402b9c53", size = 22740, upload-time = "2026-12-17T16:20:46.347Z" },
+]
+
+[[package]]
 name = "logfire-api"
 version = "5.1.0"
 source = { registry = "https://pypi.org/simple" }
@@ -1104,17 +1120,14 @@ version = "2.1.0.dev12"
 source = { editable = "." }
 dependencies = [
     { name = "drain3" },
-    { name = "gitpython" },
     { name = "matplotlib", version = "3.10.9", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "matplotlib", version = "3.11.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "plotly" },
     { name = "polars", extra = ["numpy", "pandas", "pyarrow"] },
     { name = "psutil" },
-    { name = "py7zr" },
     { name = "python-dotenv" },
     { name = "pyyaml" },
     { name = "regex" },
-    { name = "requests" },
     { name = "scikit-learn", version = "1.7.2", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.11'" },
     { name = "scikit-learn", version = "1.9.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.11'" },
     { name = "scikit-optimize" },
@@ -1122,7 +1135,6 @@ dependencies = [
     { name = "scipy", version = "1.17.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version == '3.11.*'" },
     { name = "scipy", version = "1.18.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
     { name = "tipping" },
-    { name = "tqdm" },
     { name = "umap-learn" },
     { name = "xgboost", version = "3.2.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.12'" },
     { name = "xgboost", version = "3.4.1", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version >= '3.12'" },
@@ -1135,6 +1147,9 @@ mcp = [
 ]
 
 [package.dev-dependencies]
+dev = [
+    { name = "log-datasets" },
+]
 iplom-llm = [
     { name = "iplom-llm-parser", marker = "python_full_version >= '3.11'" },
 ]
@@ -1142,22 +1157,18 @@ iplom-llm = [
 [package.metadata]
 requires-dist = [
     { name = "drain3", specifier = ">=0.9.11" },
-    { name = "gitpython", specifier = ">=3.1.41" },
     { name = "matplotlib", specifier = ">=3.8" },
     { name = "mcp", marker = "extra == 'mcp'", specifier = ">=1.9,<3" },
     { name = "plotly", specifier = ">=5.19,<7" },
     { name = "polars", extras = ["numpy", "pandas", "pyarrow"], specifier = ">=1.38.1,<2" },
     { name = "psutil", specifier = ">=5.9.8" },
-    { name = "py7zr", specifier = ">=0.21" },
     { name = "python-dotenv", specifier = ">=1.0.1" },
     { name = "pyyaml", specifier = ">=6.0.1" },
     { name = "regex", specifier = ">=2024.5.15" },
-    { name = "requests", specifier = ">=2.32" },
     { name = "scikit-learn", specifier = ">=1.5,<2" },
     { name = "scikit-optimize", specifier = ">=0.10.2" },
     { name = "scipy", specifier = ">=1.11" },
     { name = "tipping", specifier = ">=0.2" },
-    { name = "tqdm", specifier = ">=4.66" },
     { name = "umap-learn", specifier = ">=0.5.6" },
     { name = "xgboost", specifier = ">=2.1,<4" },
     { name = "xlsxwriter", marker = "extra == 'mcp'", specifier = ">=3.2" },
@@ -1165,6 +1176,7 @@ requires-dist = [
 provides-extras = ["mcp"]
 
 [package.metadata.requires-dev]
+dev = [{ name = "log-datasets", specifier = ">=0.1" }]
 iplom-llm = [{ name = "iplom-llm-parser", marker = "python_full_version >= '3.11'", git = "https://github.com/EvoTestOps/iplom-llm-parser?rev=v0.1.1" }]
 
 [[package]]

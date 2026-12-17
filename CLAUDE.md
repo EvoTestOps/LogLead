@@ -14,11 +14,11 @@ DataFrames throughout (not Pandas).
 - `.env` (`LOG_DATA_PATH`) only needed for "bring your own full dataset" scripts; quick demos use bundled sample parquet files instead.
 - `LOG_DATA_PATH` (.env) and `root_folder` (dataset YAML config) are independent, unlinked settings — keeping them in sync is on you.
 - Smoke tests: `uv run demo/HDFS_samples.py`, `uv run demo/TB_samples.py`.
-- Full suite (downloads real datasets, ~30 min): `uv run tests/main.py`, chaining `downloader/download_data.py` then `tests/loaders.py` / `enhancers.py` / `anomaly_detectors.py`. Plain scripts, not pytest — read console output for `MISMATCH!`/errors. Run a stage directly to iterate once its input parquet exists in `<root_folder>/test_data/`. Other dataset families via `--config tests/datasets_*.yml`.
+- Full suite (downloads real datasets, ~30 min): `uv run tests/main.py`, chaining a `log-datasets` download then `tests/loaders.py` / `enhancers.py` / `anomaly_detectors.py`. Plain scripts, not pytest — read console output for `MISMATCH!`/errors. Run a stage directly to iterate once its input parquet exists in `<root_folder>/test_data/`. Other dataset families via `--config tests/datasets_*.yml`.
 - `uv run tests/log_file_detection.py --config <cfg>` — checks `AutoLoader` format detection without loading full data; covers datasets too large to load.
 - Step-time records (`loglead/perf.py`): `uv run --extra mcp tests/mcp/perf.py` (synthetic data, under 1 min).
 - MCP server tests (needs `uv sync --extra mcp`): `uv run tests/mcp/server.py`; perf grid: `uv run tests/mcp/benchmark.py` (see `tests/mcp/PERFORMANCE.md`).
-- Downloader: `uv run downloader/download_data.py [--config <cfg>]`. Full set ~7GB download / ~104GB unzipped — check disk space first.
+- Dataset downloads: the separate `log-datasets` package (dev dependency group, https://github.com/EvoTestOps/log-datasets), `uv run log-datasets [--datasets <name> ...] [--config <cfg>]`. Dataset URLs and descriptions are maintained there. Full set ~8.7GB download / ~150GB unzipped — check disk space first.
 - No linter, formatter, or CI configured — don't invent one unless asked.
 
 ## Core Architecture

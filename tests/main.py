@@ -23,9 +23,8 @@ args = parser.parse_args()
 config_path = os.path.abspath(args.config)
 
 os.chdir(script_dir)
-sys.path.insert(0, os.path.join(script_dir, '..', 'downloader'))
 
-from download_data import main as download_data_main
+from log_datasets.download_data import main as download_data_main
 
 download_data_main(None, config_path)
 print ("___________________________________________________")

@@ -2703,8 +2703,8 @@ def stage_bgl(check, datasets_folder, workdir):
     source = os.path.join(datasets_folder, "bgl", "BGL.log")
     if not os.path.isfile(source):
         check.info(f"{source} not found -- skipped. "
-                   f"Get it with: uv run downloader/download_data.py --config "
-                   f"downloader/datasets.yml")
+                   f"Get it with: uv run log-datasets --datasets bgl "
+                   f"--location {datasets_folder}")
         return
 
     peeked = timed("peek_log_root", server.peek_log_root,
@@ -2783,8 +2783,7 @@ def main():
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--datasets", default=None,
-                        help="Where the log roots live. Defaults to root_folder in "
-                             "downloader/datasets.yml.")
+                        help="Where the log roots live. Defaults to ~/Datasets.")
     parser.add_argument("--only", choices=STAGES, action="append", dest="stages",
                         help="Run just this stage; repeatable. 'data' always runs. 'bgl' needs "
                              "the loghub BGL download and is not in the default set.")

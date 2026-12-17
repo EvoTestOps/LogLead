@@ -26,7 +26,7 @@ directories that happen to sit on one machine.
     exactly one file), and result paging actually bite.
 
 Both are built from ``~/Datasets/hadoop`` and ``~/Datasets/hdfs``, downloading
-them through ``downloader/download_data.py`` if they are not there yet.
+them with ``log-datasets`` if they are not there yet.
 
 Usage::
 
@@ -53,15 +53,9 @@ import hashlib
 import os
 import re
 import shutil
-import sys
-import tempfile
 from pathlib import Path
 
-import yaml
-
-REPO_ROOT = Path(__file__).resolve().parents[2]
-
-#: Source datasets, as named in downloader/datasets.yml.
+#: Source datasets, as named in log-datasets.
 SOURCE_HADOOP = "hadoop"
 SOURCE_HDFS = "hdfs"
 
@@ -96,18 +90,12 @@ BLOCK_ID = re.compile(rb"blk_-?\d+")
 # --------------------------------------------------------------------------- #
 
 def default_source_folder():
-    """``root_folder`` from downloader/datasets.yml -- where the public sets land."""
-    with open(REPO_ROOT / "downloader" / "datasets.yml") as handle:
-        return os.path.expanduser(yaml.safe_load(handle)["root_folder"])
+    """Where log-datasets puts the public sets by default."""
+    return os.path.expanduser("~/Datasets")
 
 
 def download_sources(source_folder, names, allow_download=True):
-    """Make sure the public datasets are unpacked under `source_folder`.
-
-    Reuses ``downloader/download_data.py`` with a config holding only the
-    entries we need, so the URLs stay in the one file that owns them and this
-    never triggers the 104 GB full download.
-    """
+    """Make sure the public datasets are unpacked under `source_folder`."""
     missing = [name for name in names if not os.path.isdir(os.path.join(source_folder, name))]
     if not missing:
         return
@@ -115,28 +103,13 @@ def download_sources(source_folder, names, allow_download=True):
         raise SystemExit(
             f"Missing source dataset(s) {missing} under {source_folder}, and --no-download "
             f"was given. Fetch them with:\n"
-            f"  uv run downloader/download_data.py --config downloader/datasets.yml"
+            f"  uv run log-datasets --datasets {' '.join(missing)} --location {source_folder}"
         )
 
-    with open(REPO_ROOT / "downloader" / "datasets.yml") as handle:
-        catalogue = yaml.safe_load(handle)
-    entries = [d for d in catalogue["datasets"] if d["name"] in missing]
-    found = {entry["name"] for entry in entries}
-    if found != set(missing):
-        raise SystemExit(f"downloader/datasets.yml has no entry for {sorted(set(missing) - found)}")
+    print(f"Downloading {missing} into {source_folder} (Hadoop 3 MB, HDFS 178 MB) ...")
+    from log_datasets import download
 
-    print(f"Downloading {sorted(found)} into {source_folder} (Hadoop ~200 MB, HDFS ~1.5 GB) ...")
-    sys.path.insert(0, str(REPO_ROOT / "downloader"))
-    from download_data import main as download_data_main
-
-    with tempfile.NamedTemporaryFile("w", suffix=".yml", delete=False) as handle:
-        yaml.safe_dump({"root_folder": source_folder,
-                        "datasets": [dict(entry, download=True) for entry in entries]}, handle)
-        config_path = handle.name
-    try:
-        download_data_main(source_folder, config_path)
-    finally:
-        os.unlink(config_path)
+    download(missing, destination=source_folder)
 
 
 def link_or_copy(src, dst):
@@ -416,7 +389,7 @@ def main():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--source", default=None,
                         help="Where the public loghub datasets live (and are downloaded to). "
-                             "Defaults to root_folder in downloader/datasets.yml.")
+                             "Defaults to ~/Datasets.")
     parser.add_argument("--dest", default=None,
                         help="Where to write the derived datasets. Defaults to --source.")
     parser.add_argument("--only", choices=DATASETS, action="append", dest="datasets",
