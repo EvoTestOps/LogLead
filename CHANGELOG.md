@@ -53,6 +53,9 @@ bump means something that worked before needs changing.
 
 ### Fixed
 
+- Next event prediction handles events that contain spaces, such as whole messages with
+  `content_format="Sklearn"`. `nep_predict` held only the last word of the predicted event, so
+  `nep_expected` was empty, and different event sequences could count as the same n-gram.
 - `anomaly_line_content` no longer uses memory that grows with the square of the number of target
   folders scored in one call. 32 target folders of 2,500 lines each now peak at about 400 MB
   instead of about 960 MB.

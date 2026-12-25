@@ -1112,6 +1112,21 @@ def stage_hadoop_sequence(check, session_id, target, file_name):
                  content_format="Sklearn")
     check.eq("nep_expected names the line the baseline expected",
              per_file[0][2]["nep_expected"].to_list()[1], "b")
+
+    # With Sklearn an event is a whole message, so it can contain spaces.
+    baseline_lines, target_lines = ["disk error", "retry", "stop"], ["disk", "error retry", "stop"]
+    spaced = pl.DataFrame(
+        [(folder, name, "x.log", f"/{folder}/x.log")
+         for folder, seq in (("f1", baseline_lines), ("f2", baseline_lines), ("t", target_lines))
+         for name in seq],
+        schema=["folder", "m_message", "file_name", "orig_file_name"], orient="row")
+    per_file, _ = sequence.sequence_line_event_prediction(
+        spaced, "t", baseline_folders=["f1", "f2"], mask=False, content_format="Sklearn",
+        ngrams=3, window=2)
+    check.eq("nep_expected names a baseline line that contains spaces",
+             per_file[0][2]["nep_expected"].to_list()[0], "disk error")
+    check.eq("lines that only match when joined with spaces are unseen",
+             per_file[0][2]["NEP_pred_ano_proba"].to_list(), [1.0, 1.0, 1.0])
     check.raises("a list-per-line content_format is rejected", ValueError,
                  sequence.sequence_line_event_prediction, tiny, "t", mask=False,
                  content_format="Words")
