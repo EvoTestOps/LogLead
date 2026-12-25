@@ -69,15 +69,9 @@ class NextEventPredictionNgram:
         ngrams = list()
         ngrams_minus_1 = list()
         for i in range(self.n_gram_window_len, len(seq)+1):#len +1 because [0:i] leaves out the last element
-            ngram_s = seq[i-self.n_gram_window_len:i]
-            # convert into a line
-            line = ' '.join(ngram_s)
-            # store
-            ngrams.append(line)
-            ngram_s_1= seq[i-self.n_gram_window_len:i-1]
-            line2 = ' '.join(ngram_s_1)
-            # store
-            ngrams_minus_1.append(line2)
+            # Tuples keep the event boundaries. An event can contain spaces, e.g. a whole log message.
+            ngrams.append(tuple(seq[i-self.n_gram_window_len:i]))
+            ngrams_minus_1.append(tuple(seq[i-self.n_gram_window_len:i-1]))
         return ngrams, ngrams_minus_1
 
     def predict_list(self, test_data):
@@ -120,7 +114,7 @@ class NextEventPredictionNgram:
             to_be_matched_s = n_1
             if to_be_matched_s in self.n1_gram_winner:
                 winner = self.n1_gram_winner[to_be_matched_s]
-                prediction = winner.rpartition(' ')[2]
+                prediction = winner[-1]
                 predictions.append(prediction)
                 correct_preds.append(1 if winner == n else 0) #1 for correct prediction 0 for incorrect
             else:
